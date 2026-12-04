@@ -445,7 +445,10 @@ theorem anisotropic_apollonius_coercive
   have hrad : smin ^ 2 * (dx ^ 2 + dy ^ 2) ≤
       (sx * (c * dx + s * dy)) ^ 2 + (sy * (-s * dx + c * dy)) ^ 2 + eps ^ 2 := by
     have heps : 0 ≤ eps ^ 2 := sq_nonneg eps
-    linarith [h1, h2, hortho]
+    have hsum : smin ^ 2 * (dx ^ 2 + dy ^ 2) =
+        smin ^ 2 * (c * dx + s * dy) ^ 2 + smin ^ 2 * (-s * dx + c * dy) ^ 2 := by
+      rw [← hortho]; ring
+    linarith [h1, h2, hsum, heps]
   calc smin * Real.sqrt (dx ^ 2 + dy ^ 2)
       = Real.sqrt (smin ^ 2) * Real.sqrt (dx ^ 2 + dy ^ 2) := by rw [Real.sqrt_sq hsmin]
     _ = Real.sqrt (smin ^ 2 * (dx ^ 2 + dy ^ 2)) := by
