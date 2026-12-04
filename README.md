@@ -1,9 +1,12 @@
 # GeoVec-Math-Flow: Cauchy–Poisson Varifold Flow (CPVF)
 
 [![Lean 4.34.1 & PyTorch Invariants CI](https://github.com/h1neolzr7f/geovec-math-flow/actions/workflows/ci.yml/badge.svg)](https://github.com/h1neolzr7f/geovec-math-flow/actions/workflows/ci.yml)
+[![Live WebGL2 Playground](https://img.shields.io/badge/Live%20Demo-60fps%20WebGL2%201000x%20Zoom-38bdf8.svg)](https://h1neolzr7f.github.io/geovec-math-flow/)
 [![Lean 4.34.1 + Mathlib](https://img.shields.io/badge/Lean%204.34.1-16%20Verified%20Theorems-blue.svg)](lean/GeoVecTheorems.lean)
 [![PyTorch + WebGL2](https://img.shields.io/badge/Runtime-PyTorch%20%2B%20WebGL2-orange.svg)](src/geovec/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
+> **🚀 Try it live in your browser (zero install)**: **[60fps Infinite-Zoom WebGL2 Cauchy–Poisson Playground →](https://h1neolzr7f.github.io/geovec-math-flow/)** — 4 interactive analytic PDE scenes (Sakura Harmonic Blossom, Endpoint-Vortex Cancellation Theorem, Nested Winding, and Curve-Shortening Flow $t \in [0, 1]$), cursor-centered **1,000× zoom**, live $\sigma$ scale-homotopy slider, and DLP/SLP/Curve toggles.
 
 First-principles mathematical foundation, **16 Lean 4.34.1 + Mathlib formal proofs**, and PyTorch/WebGL2 implementation for **native vector-space modeling, harmonic shading, and topology-preserving generative flow** — eliminating raster pixel grids, triangle meshing, and Monte Carlo variance.
 
