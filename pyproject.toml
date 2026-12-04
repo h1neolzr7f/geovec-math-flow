@@ -1,0 +1,15 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "geovec-math-flow"
+version = "1.0.0"
+description = "Cauchy-Poisson Varifold Flow (CPVF): First-principles native vector-space modeling and generation with Lean 4 formal verification"
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.24", "scipy>=1.10", "torch>=2.1", "pillow>=10.0"]
+
+[tool.setuptools.packages.find]
+where = ["src"]

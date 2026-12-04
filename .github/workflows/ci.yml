@@ -1,0 +1,80 @@
+name: Lean 4.34.1 Formal Verification & Python Math Invariants CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  verify-lean4:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install elan & pinned Lean 4.34.1 toolchain
+        run: |
+          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> $GITHUB_PATH
+          "$HOME/.elan/bin/elan" toolchain install "$(cat lean/lean-toolchain)"
+
+      - name: Fetch prebuilt Mathlib oleans & build GeoVecTheorems
+        working-directory: lean
+        run: |
+          lake exe cache get
+          lake build GeoVecTheorems
+
+      - name: Audit zero sorry / native_decide & verify #print axioms for all 16 theorems
+        working-directory: lean
+        run: |
+          python3 - <<'PY'
+          import re, sys
+          from pathlib import Path
+          txt = re.sub(r'/-.*?-/', '', Path("GeoVecTheorems.lean").read_text(), flags=re.S)
+          txt = re.sub(r'--.*', '', txt)
+          for kw in ("sorry", "admit", "native_decide", "unsafe"):
+              if re.search(rf'\b{kw}\b', txt):
+                  print("FORBIDDEN TOKEN:", kw)
+                  sys.exit(1)
+          print("CLEAN: zero sorry/admit/native_decide/unsafe in GeoVecTheorems.lean")
+          PY
+          lake env lean --stdin <<'EOF' | tee axioms_ci.log
+          import GeoVecTheorems
+          #print axioms GeoVecMath.dlp_subdivision_invariance
+          #print axioms GeoVecMath.dlp_const_kernel_deriv
+          #print axioms GeoVecMath.dlp_const_closed_form
+          #print axioms GeoVecMath.srvf_reparam_l2_isometry
+          #print axioms GeoVecMath.hodge_optimality_pythagoras
+          #print axioms GeoVecMath.hodge_global_min
+          #print axioms GeoVecMath.hodge_curl_zero_iff_acyclic
+          #print axioms GeoVecMath.closed_cycle_vortex_cancellation
+          #print axioms GeoVecMath.open_h01_chain_vortex_cancellation
+          #print axioms GeoVecMath.screened_cauchy_tail_cancellation
+          #print axioms GeoVecMath.screened_dlp_subdivision_invariance
+          #print axioms GeoVecMath.varpro_global_color_optimality
+          #print axioms GeoVecMath.varpro_global_color_min
+          #print axioms GeoVecMath.fredholm_bie_exact_two_sided_dirichlet
+          #print axioms GeoVecMath.p2_sse_sufficient_statistics_identity
+          #print axioms GeoVecMath.anisotropic_apollonius_coercive
+          EOF
+          ! grep -iE 'sorryAx|Lean\.ofReduceBool|Lean\.trustCompiler' axioms_ci.log
+
+  verify-python-invariants:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install CPU PyTorch & scientific dependencies
+        run: |
+          pip install --quiet --extra-index-url https://download.pytorch.org/whl/cpu torch numpy scipy pillow
+          pip install --quiet --no-deps -e .
+
+      - name: Run synthetic mathematical invariants verification suite
+        run: python3 benchmarks/bench_math_invariants.py
