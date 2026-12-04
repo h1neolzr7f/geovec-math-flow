@@ -1,220 +1,645 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>GeoVec-Math-Flow — Interactive 60fps Infinite-Zoom WebGL2 Cauchy–Poisson Vector Playground</title>
+<title>GeoVec-Math-Flow — Interactive 60fps Infinite-Zoom WebGL2 Cauchy–Poisson Studio</title>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
   :root {
-    --bg: #07090f;
-    --panel: #0e131f;
-    --border: #1e293b;
+    --bg: #05070e;
+    --panel: rgba(12, 17, 29, 0.92);
+    --card: rgba(9, 13, 24, 0.88);
+    --border: #1e2a42;
+    --border-hi: #38bdf8;
     --text: #f1f5f9;
     --muted: #94a3b8;
     --accent: #38bdf8;
-    --accent2: #a78bfa;
+    --pink: #f472b6;
+    --gold: #fbbf24;
+    --emerald: #34d399;
   }
   body {
-    background: var(--bg);
+    background: radial-gradient(circle at 20% 0%, #0f172a 0%, #05070e 58%, #03050a 100%);
     color: var(--text);
-    font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+    font-family: ui-sans-serif, system-ui, -apple-system, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans JP", Segoe UI, Roboto, sans-serif;
     display: flex;
     flex-direction: column;
     height: 100vh;
     overflow: hidden;
+    user-select: none;
   }
+
+  /* Header */
   header {
-    padding: 10px 18px;
+    padding: 8px 16px;
     border-bottom: 1px solid var(--border);
     background: var(--panel);
+    backdrop-filter: blur(12px);
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
+    gap: 10px;
     flex-wrap: wrap;
+    z-index: 20;
   }
-  .brand { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-  h1 { font-size: 15px; font-weight: 700; letter-spacing: 0.01em; }
+  .brand { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
+  .logo-dot {
+    width: 10px; height: 10px; border-radius: 50%;
+    background: linear-gradient(135deg, #38bdf8, #f472b6);
+    box-shadow: 0 0 12px rgba(56, 189, 248, 0.85);
+  }
+  h1 {
+    font-size: 15px; font-weight: 800; letter-spacing: 0.02em;
+    background: linear-gradient(90deg, #f8fafc, #7dd3fc 55%, #f9a8d4);
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+  }
   .pill {
-    font-size: 11px;
-    padding: 2px 9px;
-    border-radius: 999px;
-    background: #172554;
-    color: #93c5fd;
-    border: 1px solid #1d4ed8;
-    text-decoration: none;
+    font-size: 11px; padding: 3px 9px; border-radius: 999px;
+    background: rgba(23, 37, 84, 0.85); color: #93c5fd;
+    border: 1px solid #1d4ed8; text-decoration: none; transition: 0.15s;
   }
-  .pill.green { background: #052e16; color: #86efac; border-color: #15803d; }
-  .controls {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    flex-wrap: wrap;
-    font-size: 12px;
-    color: #cbd5e1;
+  .pill:hover { border-color: #60a5fa; color: #fff; }
+  .pill.green { background: rgba(5, 46, 22, 0.85); color: #86efac; border-color: #15803d; }
+
+  .header-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .lang-switch {
+    display: inline-flex; background: #0a1020; border: 1px solid var(--border);
+    border-radius: 8px; overflow: hidden;
   }
-  label { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
-  input[type="range"] { width: 108px; accent-color: var(--accent); cursor: pointer; }
-  select, button {
-    background: #162033;
-    color: var(--text);
-    border: 1px solid #334155;
-    border-radius: 6px;
-    padding: 5px 10px;
-    font-size: 12px;
-    cursor: pointer;
+  .lang-btn {
+    background: transparent; border: none; color: var(--muted);
+    padding: 4px 9px; font-size: 11.5px; cursor: pointer; font-weight: 600;
+    transition: 0.15s;
   }
-  select:hover, button:hover { background: #1e293b; border-color: var(--accent); }
-  .workspace {
-    flex: 1;
-    display: flex;
-    min-height: 0;
-    overflow: hidden;
+  .lang-btn:hover { color: var(--text); }
+  .lang-btn.active {
+    background: linear-gradient(135deg, #0284c7, #6366f1);
+    color: #fff;
   }
+
+  /* Scene Strip */
+  .scene-strip {
+    display: flex; align-items: center; gap: 6px; padding: 7px 14px;
+    background: rgba(8, 12, 22, 0.9); border-bottom: 1px solid var(--border);
+    overflow-x: auto; scrollbar-width: none; z-index: 15;
+  }
+  .scene-strip::-webkit-scrollbar { display: none; }
+  .scene-tab {
+    flex: 0 0 auto;
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 6px 12px; border-radius: 9px;
+    background: #0f172a; border: 1px solid #24324d;
+    color: #cbd5e1; font-size: 12px; font-weight: 600;
+    cursor: pointer; transition: all 0.18s ease;
+  }
+  .scene-tab:hover { border-color: var(--accent); color: #fff; transform: translateY(-1px); }
+  .scene-tab.active {
+    background: linear-gradient(135deg, rgba(14, 165, 233, 0.24), rgba(244, 114, 182, 0.18));
+    border-color: var(--accent); color: #fff;
+    box-shadow: 0 0 18px rgba(56, 189, 248, 0.22);
+  }
+  .scene-tab .badge {
+    font-size: 10px; padding: 1px 6px; border-radius: 999px;
+    background: rgba(244, 114, 182, 0.2); color: #f9a8d4; border: 1px solid rgba(244, 114, 182, 0.45);
+  }
+
+  /* Workspace */
+  .workspace { flex: 1; display: flex; min-height: 0; overflow: hidden; }
   .stage {
-    flex: 1;
+    flex: 1; position: relative; display: flex; align-items: center; justify-content: center;
+    padding: 12px; overflow: hidden;
+  }
+  .canvas-frame {
     position: relative;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 12px;
-    overflow: hidden;
+    width: min(79vh, calc(100vw - 360px), 860px);
+    height: min(79vh, calc(100vw - 360px), 860px);
+    max-width: 94vw; max-height: 79vh;
+    border-radius: 14px; overflow: hidden;
+    border: 1px solid #2a3a58;
+    box-shadow: 0 24px 70px rgba(0, 0, 0, 0.65), 0 0 40px rgba(56, 189, 248, 0.08);
+    background: #000;
   }
   canvas {
-    width: min(84vh, calc(100vw - 320px), 880px);
-    height: min(84vh, calc(100vw - 320px), 880px);
-    max-width: 94vw;
-    max-height: 82vh;
-    border: 1px solid #293548;
-    border-radius: 12px;
-    cursor: grab;
-    background: #000;
-    box-shadow: 0 20px 60px rgba(0, 0, 0, 0.55);
+    width: 100%; height: 100%; display: block;
+    cursor: grab; touch-action: none;
   }
-  canvas:active { cursor: grabbing; }
-  aside {
-    width: 295px;
-    border-left: 1px solid var(--border);
-    background: var(--panel);
-    padding: 16px;
-    overflow-y: auto;
-    display: flex;
-    flex-direction: column;
-    gap: 14px;
-    font-size: 12.5px;
-    line-height: 1.55;
-    color: #cbd5e1;
+  canvas.draw-cursor { cursor: crosshair; }
+  canvas:active:not(.draw-cursor) { cursor: grabbing; }
+
+  /* Split-Screen Curtain Overlay */
+  .split-handle {
+    position: absolute; top: 0; bottom: 0; left: 50%; width: 2px;
+    background: linear-gradient(180deg, #38bdf8, #f472b6, #fbbf24);
+    box-shadow: 0 0 14px rgba(56, 189, 248, 0.9);
+    display: none; z-index: 8; pointer-events: none;
   }
-  aside h2 { font-size: 13px; color: var(--text); margin-bottom: 4px; }
-  .card {
-    background: #090d16;
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    padding: 11px 12px;
+  .split-knob {
+    position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+    width: 34px; height: 34px; border-radius: 50%;
+    background: rgba(7, 11, 20, 0.92); border: 2px solid #38bdf8;
+    color: #fff; font-size: 13px; font-weight: 700;
+    display: flex; align-items: center; justify-content: center;
+    box-shadow: 0 0 18px rgba(56, 189, 248, 0.6);
+    pointer-events: auto; cursor: ew-resize;
   }
-  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: #93c5fd; }
+  .split-tag {
+    position: absolute; top: 12px; padding: 4px 10px; border-radius: 7px;
+    font-size: 11px; font-weight: 700; letter-spacing: 0.02em;
+    background: rgba(5, 8, 16, 0.82); border: 1px solid rgba(148, 163, 184, 0.35);
+    pointer-events: none; display: none; z-index: 7; backdrop-filter: blur(6px);
+  }
+  .split-tag.left { left: 12px; color: #fca5a5; border-color: rgba(248, 113, 113, 0.55); }
+  .split-tag.right { right: 12px; color: #67e8f9; border-color: rgba(56, 189, 248, 0.65); }
+
+  /* Floating HUD & Quick Toolbar */
   .hud {
-    position: absolute;
-    bottom: 16px;
-    left: 18px;
-    background: rgba(7, 9, 15, 0.86);
-    border: 1px solid #334155;
-    border-radius: 8px;
-    padding: 7px 12px;
-    font-size: 11px;
-    color: #e2e8f0;
-    pointer-events: none;
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    position: absolute; bottom: 12px; left: 12px; right: 12px;
+    display: flex; justify-content: space-between; align-items: center; gap: 8px;
+    pointer-events: none; z-index: 6; flex-wrap: wrap;
   }
-  .btn-row { display: flex; gap: 8px; flex-wrap: wrap; }
-  .btn-row button { flex: 1; min-width: 82px; }
-  #flowBox { display: none; }
-  @media (max-width: 900px) {
+  .hud-pill {
+    background: rgba(5, 8, 16, 0.84); border: 1px solid rgba(51, 65, 85, 0.85);
+    border-radius: 8px; padding: 5px 10px; font-size: 11px; color: #e2e8f0;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    backdrop-filter: blur(8px);
+  }
+  .quick-bar {
+    position: absolute; bottom: 14px; right: 14px;
+    display: flex; gap: 6px; z-index: 9;
+  }
+
+  /* Aside Panel */
+  aside {
+    width: 332px; border-left: 1px solid var(--border);
+    background: var(--panel); padding: 14px; overflow-y: auto;
+    display: flex; flex-direction: column; gap: 11px;
+    font-size: 12.2px; line-height: 1.55; color: #cbd5e1;
+  }
+  .card {
+    background: var(--card); border: 1px solid var(--border);
+    border-radius: 10px; padding: 11px 12px;
+  }
+  .card h2 {
+    font-size: 12.5px; color: #f8fafc; margin-bottom: 6px;
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: #7dd3fc; }
+  .ctrl-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    margin-top: 7px;
+  }
+  .ctrl-row label { font-size: 12px; color: #cbd5e1; }
+  input[type="range"] { flex: 1; accent-color: var(--accent); cursor: pointer; }
+  select, button.btn {
+    background: #131d33; color: var(--text); border: 1px solid #2c3e5f;
+    border-radius: 7px; padding: 6px 10px; font-size: 12px; font-weight: 600;
+    cursor: pointer; transition: 0.15s;
+  }
+  select { width: 100%; }
+  select:hover, button.btn:hover { background: #1a2946; border-color: var(--accent); }
+  button.btn.primary {
+    background: linear-gradient(135deg, #0284c7, #6366f1);
+    border-color: #38bdf8; color: #fff;
+  }
+  button.btn.primary:hover { filter: brightness(1.12); }
+  button.btn.pink {
+    background: linear-gradient(135deg, #db2777, #7c3aed);
+    border-color: #f472b6; color: #fff;
+  }
+  button.btn.active-toggle {
+    background: rgba(14, 165, 233, 0.25); border-color: #38bdf8; color: #7dd3fc;
+    box-shadow: 0 0 12px rgba(56, 189, 248, 0.25);
+  }
+  .btn-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-top: 6px; }
+  .btn-grid-2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; margin-top: 7px; }
+  .btn-grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 6px; }
+
+  /* Swatches */
+  .swatches { display: flex; gap: 6px; margin-top: 7px; flex-wrap: wrap; }
+  .swatch {
+    width: 24px; height: 24px; border-radius: 50%; cursor: pointer;
+    border: 2px solid transparent; transition: 0.15s;
+  }
+  .swatch.active { border-color: #fff; transform: scale(1.15); box-shadow: 0 0 10px rgba(255,255,255,0.6); }
+
+  .hidden { display: none !important; }
+  .hint { color: var(--muted); font-size: 11.2px; margin-top: 6px; }
+
+  @media (max-width: 960px) {
     .workspace { flex-direction: column; }
-    aside { width: 100%; height: 210px; border-left: none; border-top: 1px solid var(--border); }
-    canvas { width: min(56vh, 92vw); height: min(56vh, 92vw); }
+    aside { width: 100%; height: 255px; border-left: none; border-top: 1px solid var(--border); }
+    .canvas-frame { width: min(52vh, 93vw); height: min(52vh, 93vw); }
   }
 </style>
 </head>
 <body>
 <header>
   <div class="brand">
-    <h1>GeoVec-Math-Flow (CPVF)</h1>
-    <a class="pill" href="https://github.com/h1neolzr7f/geovec-math-flow" target="_blank" rel="noopener">GitHub Repo</a>
-    <a class="pill green" href="https://github.com/h1neolzr7f/geovec-math-flow/blob/main/lean/GeoVecTheorems.lean" target="_blank" rel="noopener">16 Lean 4.34.1 Theorems</a>
+    <span class="logo-dot"></span>
+    <h1 id="appTitle">GeoVec-Math-Flow · CPVF Studio</h1>
+    <a class="pill" href="https://github.com/h1neolzr7f/geovec-math-flow" target="_blank" rel="noopener" id="repoLink">GitHub</a>
+    <a class="pill green" href="https://github.com/h1neolzr7f/geovec-math-flow/blob/main/lean/GeoVecTheorems.lean" target="_blank" rel="noopener" id="leanLink">16 Lean 4.34.1 Theorems</a>
   </div>
-  <div class="controls">
-    <label>Scene:
-      <select id="scene">
-        <option value="sakura">1. Sakura Harmonic Blossom (H₁ + H₀¹)</option>
-        <option value="vortex">2. Vortex Cancellation Theorem (H₀¹ vs Const)</option>
-        <option value="starlight">3. Nested Winding &amp; Dipole Shading</option>
-        <option value="flow">4. Curve-Shortening Flow (t ∈ [0,1])</option>
-      </select>
-    </label>
-    <label>σ:
-      <input id="sigma" type="range" min="0.0001" max="0.14" step="0.0001" value="0.0018" />
-      <span id="sigmaVal" class="mono">0.0018</span>
-    </label>
-    <label id="flowBox">Flow t:
-      <input id="flowT" type="range" min="0" max="1" step="0.005" value="0.15" />
-      <span id="flowVal" class="mono">0.15</span>
-    </label>
-    <label>Mode:
-      <select id="mode">
-        <option value="0">Full CP (DLP + SLP)</option>
-        <option value="1">DLP Only (Harmonic Jumps)</option>
-        <option value="2">SLP Only (Soft Shading)</option>
-        <option value="3">Full CP + Curve Overlay</option>
-      </select>
-    </label>
-    <button id="resetBtn">Reset 1×</button>
+  <div class="header-right">
+    <button class="btn primary" id="tourBtn">🚀 1000× Tour</button>
+    <button class="btn" id="splitBtn">⚡ Split vs Raster</button>
+    <button class="btn" id="exportBtn">📸 PNG</button>
+    <div class="lang-switch" role="group" aria-label="Language">
+      <button class="lang-btn" data-lang="zh">中文</button>
+      <button class="lang-btn" data-lang="en">EN</button>
+      <button class="lang-btn" data-lang="ja">日本語</button>
+    </div>
   </div>
 </header>
 
+<nav class="scene-strip" id="sceneStrip">
+  <button class="scene-tab active" data-scene="torii">⛩️ <span data-i18n="tab_torii"></span></button>
+  <button class="scene-tab" data-scene="catgirl">🌙 <span data-i18n="tab_cat"></span></button>
+  <button class="scene-tab" data-scene="sketch">🎨 <span data-i18n="tab_sketch"></span> <span class="badge" data-i18n="badge_live"></span></button>
+  <button class="scene-tab" data-scene="flow">🌀 <span data-i18n="tab_flow"></span></button>
+  <button class="scene-tab" data-scene="vortex">⚡ <span data-i18n="tab_vortex"></span></button>
+  <button class="scene-tab" data-scene="sakura">🌸 <span data-i18n="tab_sakura"></span></button>
+</nav>
+
 <div class="workspace">
   <div class="stage">
-    <canvas id="glcanvas" width="1024" height="1024"></canvas>
-    <div id="hud" class="hud">Initializing WebGL2...</div>
+    <div class="canvas-frame" id="canvasFrame">
+      <canvas id="glcanvas" width="960" height="960"></canvas>
+      <div class="split-tag left" id="splitLeftTag">256px Raster</div>
+      <div class="split-tag right" id="splitRightTag">Analytic CPVF (∞)</div>
+      <div class="split-handle" id="splitHandle">
+        <div class="split-knob" id="splitKnob">⇔</div>
+      </div>
+      <div class="hud">
+        <div class="hud-pill" id="hudLeft">Initializing WebGL2...</div>
+        <div class="hud-pill" id="hudRight">60 fps</div>
+      </div>
+    </div>
   </div>
 
   <aside>
+    <!-- Scene Story Card -->
     <div class="card">
-      <h2 id="sceneTitle">1. Sakura Harmonic Blossom</h2>
-      <p id="sceneDesc"></p>
+      <h2 id="sceneTitle">—</h2>
+      <p id="sceneDesc">—</p>
     </div>
 
+    <!-- Live Interactive Controls (Scene-Specific) -->
+    <div class="card hidden" id="drawCard">
+      <h2><span data-i18n="draw_title"></span></h2>
+      <div class="btn-grid-3">
+        <button class="btn active-toggle" data-brush="closed" id="brushClosed"></button>
+        <button class="btn" data-brush="h01" id="brushH01"></button>
+        <button class="btn" data-brush="vortex" id="brushVortex"></button>
+      </div>
+      <div class="swatches" id="swatches"></div>
+      <div class="btn-grid-2">
+        <button class="btn" id="undoBtn"></button>
+        <button class="btn" id="clearDrawBtn"></button>
+      </div>
+      <p class="hint" id="drawHint"></p>
+    </div>
+
+    <div class="card hidden" id="flowCard">
+      <h2><span data-i18n="flow_title"></span></h2>
+      <div class="ctrl-row">
+        <label>t</label>
+        <input id="flowT" type="range" min="0" max="1" step="0.004" value="0.0" />
+        <span id="flowVal" class="mono">0.00</span>
+      </div>
+      <div class="btn-grid-2">
+        <button class="btn primary" id="playFlowBtn"></button>
+        <button class="btn" id="noiseCompareBtn"></button>
+      </div>
+      <p class="hint" id="flowHint"></p>
+    </div>
+
+    <div class="card hidden" id="vortexCard">
+      <h2><span data-i18n="vortex_title"></span></h2>
+      <div class="btn-grid-2">
+        <button class="btn active-toggle" id="vortexCompareBtn"></button>
+        <button class="btn" id="vortexCleanBtn"></button>
+      </div>
+      <p class="hint" id="vortexHint"></p>
+    </div>
+
+    <!-- Core PDE Shader Controls -->
     <div class="card">
-      <h2>Exact Analytic PDE Shader</h2>
-      <p>Every pixel evaluates the exact closed-form σ-regularized Cauchy–Poisson Double-Layer (<span class="mono">atan2</span> + <span class="mono">atanh</span>) and zero-net-charge Single-Layer potentials with <b>zero triangles, zero raster grid, and zero Monte Carlo noise</b>.</p>
+      <h2><span data-i18n="pde_controls"></span></h2>
+      <div class="ctrl-row">
+        <label data-i18n="label_mode"></label>
+      </div>
+      <select id="mode" style="margin-top:4px">
+        <option value="0" data-i18n="mode_0"></option>
+        <option value="4" data-i18n="mode_4"></option>
+        <option value="5" data-i18n="mode_5"></option>
+        <option value="3" data-i18n="mode_3"></option>
+        <option value="1" data-i18n="mode_1"></option>
+        <option value="2" data-i18n="mode_2"></option>
+      </select>
+      <div class="ctrl-row">
+        <label>σ <span class="mono" style="color:var(--muted)" data-i18n="sigma_sub"></span></label>
+        <input id="sigma" type="range" min="0.00005" max="0.10" step="0.0001" value="0.0012" />
+        <span id="sigmaVal" class="mono">0.0012</span>
+      </div>
+      <div class="btn-grid-2">
+        <button class="btn" id="animBtn"></button>
+        <button class="btn" id="paintOverlayBtn"></button>
+      </div>
+    </div>
+
+    <!-- Zoom & Navigation -->
+    <div class="card">
+      <h2><span data-i18n="zoom_title"></span></h2>
+      <div class="btn-grid">
+        <button class="btn" data-zoom="1">1×</button>
+        <button class="btn" data-zoom="18">18×</button>
+        <button class="btn" data-zoom="150">150×</button>
+        <button class="btn" data-zoom="1000">1000×</button>
+      </div>
+      <p class="hint" data-i18n="zoom_hint"></p>
+    </div>
+
+    <!-- Lean 4 Verification Card -->
+    <div class="card">
+      <h2><span data-i18n="math_title"></span></h2>
+      <p data-i18n="math_desc"></p>
       <p style="margin-top:6px" class="mono">
         Lean 4: dlp_const_closed_form<br/>
         Lean 4: closed_cycle_vortex_cancellation<br/>
-        Lean 4: open_h01_chain_vortex_cancellation
-      </p>
-    </div>
-
-    <div class="card">
-      <h2>Quick Zoom Presets</h2>
-      <div class="btn-row" style="margin-top:6px">
-        <button data-zoom="1">1×</button>
-        <button data-zoom="12">12×</button>
-        <button data-zoom="100">100×</button>
-        <button data-zoom="500">500×</button>
-      </div>
-      <p style="margin-top:8px;color:var(--muted);font-size:11.5px">
-        Scroll wheel zooms around cursor up to <b>1,000×</b>; drag to pan. Lower σ to <span class="mono">0.0001</span> for razor-sharp SVG winding limits, or raise σ for smooth 3D harmonic lifting.
+        Lean 4: open_h01_chain_vortex_cancellation<br/>
+        Lean 4: hodge_curl_free_zero_obstruction
       </p>
     </div>
   </aside>
 </div>
 
 <script>
+/* ===================== 1. TRILINGUAL I18N (ZH / EN / JA) ===================== */
+const I18N = {
+  zh: {
+    title: "GeoVec-Math-Flow · 调和矢量工坊",
+    repo: "GitHub 源码",
+    lean: "16 条 Lean 4.34.1 定理",
+    tour: "🚀 1000× 巡航",
+    tour_stop: "⏹ 停止巡航",
+    split_on: "⚡ 卷帘对比：开",
+    split_off: "⚡ 对比像素锯齿",
+    export_png: "📸 导出 PNG",
+    split_left: "256px 传统像素栅格",
+    split_right: "解析 CPVF 无限矢量",
+    tab_torii: "赛博鸟居 · 映月",
+    tab_cat: "星穹猫影 · 矢量绘",
+    tab_sketch: "实时手绘势场",
+    badge_live: "可画!",
+    tab_flow: "零自交曲线流",
+    tab_vortex: "端点涡旋定理",
+    tab_sakura: "流光樱花",
+    pde_controls: "解析 PDE 渲染控制",
+    label_mode: "可视化着色模式",
+    mode_0: "完整调和场 (DLP + SLP)",
+    mode_4: "等势线拓扑霓虹 (Equipotentials)",
+    mode_5: "梯度场激光视界 |∇u|",
+    mode_3: "完整场 + 解析矢量骨架",
+    mode_1: "仅双层势 DLP (精确绕数跳变)",
+    mode_2: "仅单层势 SLP (柔和偶极光影)",
+    sigma_sub: "(正则化半径)",
+    anim_on: "✨ 动态呼吸光：开",
+    anim_off: "✨ 动态呼吸光：关",
+    paint_on: "🖌 叠加手绘：开",
+    paint_off: "🖌 在当前画作上涂鸦",
+    zoom_title: "无极缩放（最高 2,000×）",
+    zoom_hint: "滚轮以光标为中心缩放到 2,000×，拖拽平移；开启「对比像素锯齿」后拖动中间卷帘，立见解析 PDE 与像素的云泥之别！",
+    math_title: "闭式解析 PDE · 零像素零三角网",
+    math_desc: "每个像素实时求解精确的 σ-正则化 Cauchy–Poisson 双层势（atan2 + atanh）与零净电荷单层势：零栅格、零三角剖分、零蒙特卡洛噪点。",
+    draw_title: "🎨 调和势场画笔（直接在画布拖拽绘制！）",
+    brush_closed: "闭合色块 H₁",
+    brush_h01: "无涡旋光影 H₀¹",
+    brush_vortex: "⚠️ 涡旋笔",
+    undo: "↩ 撤销一笔",
+    clear: "🗑 清空画布",
+    draw_hint: "提示：「闭合色块」画任意图形松手即闭合填充；「无涡旋光影」在端点自动归零绝无色溢；「涡旋笔」故意打破 H₀¹ 约束，亲眼看见端点偶极涡旋撕裂光场！",
+    flow_title: "🌀 拓扑保持曲线缩短流影院",
+    play_flow: "▶ 播放演化动画",
+    pause_flow: "⏸ 暂停演化",
+    noise_off: "对比：传统高斯加噪",
+    noise_on: "当前：高斯加噪（自交崩坏!）",
+    flow_hint: "点击「对比：传统高斯加噪」看看传统顶点扩散如何瞬间炸出上百处拓扑自交，而曲线缩短流在任意 t ∈ [0,1] 严格保持零自交嵌入！",
+    vortex_title: "⚡ 端点涡旋消除定理互动",
+    vortex_compare: "左右对照 (H₀¹ vs 常数)",
+    vortex_clean: "全部启用 H₀¹ 消除",
+    vortex_hint: "切换下方「梯度场激光视界 |∇u|」或「等势线拓扑」，右侧未约束弧线的两个端点会瞬间爆发出高亮偶极奇点，而左侧 H₀¹ 弧线丝滑如镜！",
+    hud_zoom: "缩放",
+    hud_segs: "条解析线段",
+    hud_draw: "手绘模式（拖拽画线）",
+    scenes: {
+      torii: {
+        title: "⛩️ 赛博鸟居与映月水影（仅 ~330 条解析 PDE 线段）",
+        desc: "不用一张位图、不切一个三角形！整幅绯红鸟居、发光巨月、远山薄雾、水面波纹与 H₀¹ 柔光倒影全部由闭式 Cauchy–Poisson 调和积分实时合成。点顶部「🚀 1000× 巡航」或开启「⚡ 对比像素锯齿」放大鸟居飞檐感受震撼！"
+      },
+      catgirl: {
+        title: "🌙 星穹猫影 · 调和矢量插画",
+        desc: "纯数学构造的高对比二次元风格星穹猫使魔：嵌套绕数精确镂空发光双眸与月轮、星环轨线与 H₀¹ 无涡旋轮廓光（Rim Light）。无论放大到 10× 还是 1,000×，发丝耳尖与眼眸高光永远如刀锋般锐利。"
+      },
+      sketch: {
+        title: "🎨 实时手绘调和势场画板（你来当 PDE 画家！）",
+        desc: "直接在左侧画布按住鼠标/触控板画画！每一笔都会实时编译成 GPU 浮点纹理中的 Cauchy–Poisson 线段：画闭合 H₁ 色块、刷 H₀¹ 梦幻轮廓光，或用「⚠️ 涡旋笔」亲手制造可拖拽放大 1,000× 的数学偶极涡旋！"
+      },
+      flow: {
+        title: "🌀 哥特星花 · 零自交曲线缩短流影院",
+        desc: "在非平坦弹性形状空间里，传统扩散模型对顶点加高斯噪声会瞬间产生大量打结与自交；而几何曲线缩短流沿曲率法向平滑收缩，全程零自交、零拓扑撕裂。点击「▶ 播放」或切换「对比：传统高斯加噪」直观对比！"
+      },
+      vortex: {
+        title: "⚡ 端点涡旋消除定理互动实验室",
+        desc: "Lean 4 定理 open_h01_chain_vortex_cancellation 的肉眼实证：左侧开放弧满足端点归零条件 g ∈ H₀¹，谐波过渡无比纯净；右侧开放弧采用常数跳变 g ≠ 0，两端立刻爆出撕裂画面的分支割线偶极涡旋！"
+      },
+      sakura: {
+        title: "🌸 流光霓虹樱花（H₁ 闭环 + H₀¹ 花脉光晕）",
+        desc: "五瓣闭合 H₁ 曲线嵌套金色花蕊环，叠加 5 条严格满足 g(0)=g(1)=0 的 H₀¹ 柔光花脉与星尘流光。试试切到「等势线拓扑霓虹」或「梯度场激光视界 |∇u|」，欣赏调和函数的微分几何之美！"
+      }
+    }
+  },
+  en: {
+    title: "GeoVec-Math-Flow · CPVF Studio",
+    repo: "GitHub Repo",
+    lean: "16 Lean 4.34.1 Theorems",
+    tour: "🚀 1000× Fly-In",
+    tour_stop: "⏹ Stop Tour",
+    split_on: "⚡ Split vs Raster: ON",
+    split_off: "⚡ Split vs Raster",
+    export_png: "📸 Save PNG",
+    split_left: "256px Raster Grid",
+    split_right: "Analytic CPVF (∞)",
+    tab_torii: "Cyber Torii Moon",
+    tab_cat: "Starlight Cat",
+    tab_sketch: "Live PDE Sketchpad",
+    badge_live: "DRAW!",
+    tab_flow: "Curve-Shortening Flow",
+    tab_vortex: "Vortex Theorem Lab",
+    tab_sakura: "Luminous Sakura",
+    pde_controls: "Analytic PDE Controls",
+    label_mode: "Shader Visualization Mode",
+    mode_0: "Full Harmonic Field (DLP + SLP)",
+    mode_4: "Equipotential Neon Contours",
+    mode_5: "Gradient Laser Field |∇u|",
+    mode_3: "Full Field + Vector Skeleton",
+    mode_1: "DLP Only (Exact Winding Jumps)",
+    mode_2: "SLP Only (Soft Dipole Shading)",
+    sigma_sub: "(regularization)",
+    anim_on: "✨ Living Glow: ON",
+    anim_off: "✨ Living Glow: OFF",
+    paint_on: "🖌 Paint Overlay: ON",
+    paint_off: "🖌 Paint on Current Scene",
+    zoom_title: "Infinite Zoom (up to 2,000×)",
+    zoom_hint: "Scroll to zoom around cursor up to 2,000×; drag to pan. Toggle 'Split vs Raster' and slide the divider to compare razor-sharp PDE geometry against 256px pixel blocks!",
+    math_title: "Closed-Form PDE · Zero Pixels / Meshes",
+    math_desc: "Every fragment evaluates the exact σ-regularized Cauchy–Poisson Double-Layer (atan2 + atanh) and zero-net-charge Single-Layer potentials with zero triangles, zero raster grids, and zero Monte Carlo noise.",
+    draw_title: "🎨 Harmonic Field Brush (Drag on Canvas!)",
+    brush_closed: "Closed H₁ Fill",
+    brush_h01: "H₀¹ Rim Light",
+    brush_vortex: "⚠️ Vortex Pen",
+    undo: "↩ Undo Stroke",
+    clear: "🗑 Clear Canvas",
+    draw_hint: "Closed H₁ auto-closes into a sharp harmonic region; H₀¹ vanishes at endpoints for clean anime rim shading; Vortex Pen breaks H₀¹ so you can witness raw dipole singularities!",
+    flow_title: "🌀 Topology-Preserving Flow Cinema",
+    play_flow: "▶ Play Flow Cinema",
+    pause_flow: "⏸ Pause Cinema",
+    noise_off: "Compare: Gaussian Noise",
+    noise_on: "Showing: Tangled Noise!",
+    flow_hint: "Toggle 'Compare: Gaussian Noise' to see naive vertex diffusion shatter into tangled self-intersections, while curve-shortening flow stays strictly embedded for every t ∈ [0,1].",
+    vortex_title: "⚡ Endpoint-Vortex Cancellation Lab",
+    vortex_compare: "Side-by-Side (H₀¹ vs Const)",
+    vortex_clean: "Enable H₀¹ on Both",
+    vortex_hint: "Switch to 'Gradient Laser Field |∇u|' or 'Equipotential Contours': watch dipole singularities blaze at the unconstrained right endpoints while the H₀¹ left arc stays spotless!",
+    hud_zoom: "Zoom",
+    hud_segs: "analytic segs",
+    hud_draw: "DRAW MODE (drag to paint)",
+    scenes: {
+      torii: {
+        title: "⛩️ Cyber Torii & Reflecting Moon (~330 Analytic PDE Segments)",
+        desc: "Zero bitmaps, zero triangles! The crimson Torii gate, luminescent moon, twilight mountain ridges, and H₀¹ harmonic water reflections are evaluated analytically per pixel. Hit '🚀 1000× Fly-In' or '⚡ Split vs Raster' to watch pixel grids crumble next to infinite sharpness!"
+      },
+      catgirl: {
+        title: "🌙 Starlight Celestial Cat · Harmonic Vector Illustration",
+        desc: "A high-contrast procedural anime-inspired familiar built purely from nested winding cycles, glowing celestial halo arcs, and vortex-free H₀¹ rim lighting. Zoom 1,000× into the eyes or ear tips — mathematically crisp forever."
+      },
+      sketch: {
+        title: "🎨 Live Harmonic PDE Sketchpad (Paint With Physics!)",
+        desc: "Draw directly on the canvas! Every stroke compiles live into GPU float textures evaluated by the exact Cauchy–Poisson kernel. Paint crisp H₁ silhouettes, glowing H₀¹ cel-shading, or intentionally unleash dipole vortices!"
+      },
+      flow: {
+        title: "🌀 Gothic Rose · Zero-Self-Intersection Curve-Shortening Flow",
+        desc: "In elastic shape space, naive Gaussian vertex noise immediately creates tangled self-intersections. Curve-shortening flow evolves smoothly along curvature normals with zero topological tears. Hit '▶ Play' or toggle the Gaussian Noise showdown!"
+      },
+      vortex: {
+        title: "⚡ Endpoint-Vortex Cancellation Theorem Lab",
+        desc: "Visual proof of Lean 4 theorem open_h01_chain_vortex_cancellation: the left open arc enforces g ∈ H₀¹ (vanishing at endpoints) for spotless harmonic shading, whereas the right constant-jump arc bleeds dramatic dipole vortices from both tips!"
+      },
+      sakura: {
+        title: "🌸 Luminous Sakura Blossom (H₁ Cycles + H₀¹ Veins)",
+        desc: "Five-petal closed H₁ contour nested with a golden stamen cycle and 5 vortex-free H₀¹ glowing shading veins. Try 'Equipotential Neon Contours' or 'Gradient Laser Field |∇u|' to inspect the differential geometry of harmonic potentials!"
+      }
+    }
+  },
+  ja: {
+    title: "GeoVec-Math-Flow · 調和ベクトル工房",
+    repo: "GitHub リポジトリ",
+    lean: "16 件の Lean 4.34.1 定理",
+    tour: "🚀 1000× ズームツアー",
+    tour_stop: "⏹ ツアー停止",
+    split_on: "⚡ ラスター比較：ON",
+    split_off: "⚡ ラスター比較",
+    export_png: "📸 PNG 保存",
+    split_left: "256px ラスター格子",
+    split_right: "解析 CPVF (無限解像度)",
+    tab_torii: "サイバー鳥居・映月",
+    tab_cat: "星穹の猫シルエット",
+    tab_sketch: "ライブ調和お絵描き",
+    badge_live: "描ける!",
+    tab_flow: "自己交差ゼロ曲線流",
+    tab_vortex: "端点渦消去定理",
+    tab_sakura: "流光桜",
+    pde_controls: "解析 PDE シェーダー設定",
+    label_mode: "可視化モード",
+    mode_0: "完全調和場 (DLP + SLP)",
+    mode_4: "等ポテンシャル・ネオン等高線",
+    mode_5: "勾配レーザー場 |∇u|",
+    mode_3: "完全場 + ベクトル骨格",
+    mode_1: "二重層ポテンシャル DLP のみ",
+    mode_2: "単層ポテンシャル SLP のみ",
+    sigma_sub: "(正則化半径)",
+    anim_on: "✨ 呼吸ライト：ON",
+    anim_off: "✨ 呼吸ライト：OFF",
+    paint_on: "🖌 重ね描き：ON",
+    paint_off: "🖌 この作品に描き込む",
+    zoom_title: "無限ズーム（最大 2,000×）",
+    zoom_hint: "ホイールでカーソル中心に最大 2,000× ズーム、ドラッグで移動。「ラスター比較」をONにして中央バーを動かすと、256px のジャギーと解析 PDE の圧倒的な差が一目瞭然です！",
+    math_title: "閉形式解析 PDE・ピクセル／メッシュ不使用",
+    math_desc: "全ピクセルで σ 正則化 Cauchy–Poisson 二重層（atan2 + atanh）および総電荷ゼロ単層ポテンシャルを直接評価。三角形分割もモンテカルロノイズも一切ゼロ。",
+    draw_title: "🎨 調和ポテンシャル筆（キャンバス上でドラッグ！）",
+    brush_closed: "閉領域 H₁",
+    brush_h01: "無渦リム光 H₀¹",
+    brush_vortex: "⚠️ 渦ブラシ",
+    undo: "↩ 1画戻す",
+    clear: "🗑 全消去",
+    draw_hint: "「閉領域 H₁」は離すと自動閉合。「無渦リム光 H₀¹」は端点でゼロになり色漏れ皆無。「渦ブラシ」は H₀¹ を破り、端点ダイポール渦の特異点をリアルタイムで体験できます！",
+    flow_title: "🌀 位相保存・曲線短縮フローシアター",
+    play_flow: "▶ フロー再生",
+    pause_flow: "⏸ 一時停止",
+    noise_off: "比較：ガウス頂点ノイズ",
+    noise_on: "表示中：自己交差崩壊！",
+    flow_hint: "「比較：ガウス頂点ノイズ」を押すと従来の頂点拡散が瞬時に絡まる様子を確認できます。曲線短縮フローは全 t ∈ [0,1] で自己交差ゼロを厳密に保持します。",
+    vortex_title: "⚡ 端点渦消去定理ラボ",
+    vortex_compare: "左右比較 (H₀¹ vs 定数)",
+    vortex_clean: "両方とも H₀¹ 消去",
+    vortex_hint: "「勾配レーザー場 |∇u|」や「等ポテンシャル」に切り替えると、右の未制約弧の両端から強烈な双極子渦が噴き出し、左の H₀¹ 弧は完全に滑らかなのが一目瞭然です！",
+    hud_zoom: "倍率",
+    hud_segs: "解析線分",
+    hud_draw: "お絵描きモード（ドラッグで描画）",
+    scenes: {
+      torii: {
+        title: "⛩️ サイバー鳥居と映月（わずか ~330 本の解析 PDE 線分）",
+        desc: "ビットマップもポリゴンも一切なし！朱色の鳥居、光る満月、夕闇の稜線、H₀¹ 調和光の水面反射すべてが閉形式 Cauchy–Poisson 積分で毎フレーム生成されます。「🚀 1000× ズームツアー」や「⚡ ラスター比較」をぜひ体験してください！"
+      },
+      catgirl: {
+        title: "🌙 星穹の猫シルエット・調和ベクトルイラスト",
+        desc: "入れ子の巻き数ループ、輝く星環、無渦 H₀¹ リムライトだけで描いた高コントラストなアニメ調使い魔。耳先や瞳のハイライトを 1,000× 拡大しても数学的に完全な鋭さを保ちます。"
+      },
+      sketch: {
+        title: "🎨 ライブ調和 PDE お絵描きキャンバス",
+        desc: "キャンバスに直接描いてみよう！一筆ごとに GPU 浮動小数点テクスチャへ即コンパイルされ、厳密な Cauchy–Poisson 核でレンダリングされます。H₁ シルエットや H₀¹ 柔光、渦特異点を自在に描けます！"
+      },
+      flow: {
+        title: "🌀 ゴシック星花・自己交差ゼロ曲線短縮フロー",
+        desc: "従来のガウス頂点ノイズは瞬時に無数の自己交差と位相崩壊を引き起こしますが、曲線短縮フローは曲率法線に沿って滑らかに収縮し、全時刻で埋め込みを保ちます。"
+      },
+      vortex: {
+        title: "⚡ 端点渦消去定理インタラクティブラボ",
+        desc: "Lean 4 定理 open_h01_chain_vortex_cancellation の視覚的証明：左の開曲線は端点消滅 g ∈ H₀¹ により渦ゼロの美しい陰影となり、右の定数跳躍弧は両端から双極子渦が噴出します！"
+      },
+      sakura: {
+        title: "🌸 流光ネオン桜（H₁ 閉路 + H₀¹ 花脈グロー）",
+        desc: "5枚花弁の H₁ 閉路に黄金の花芯、端点ゼロ制約を満たす 5 本の H₀¹ 発光花脈を重ねた作品。「等ポテンシャル・ネオン等高線」や「勾配レーザー場」モードも絶景です！"
+      }
+    }
+  }
+};
+
+let lang = (() => {
+  const saved = localStorage.getItem("geovec_lang");
+  if (saved && I18N[saved]) return saved;
+  const nav = (navigator.language || "en").toLowerCase();
+  if (nav.startsWith("zh")) return "zh";
+  if (nav.startsWith("ja")) return "ja";
+  return "en";
+})();
+
+/* ===================== 2. WEBGL2 ANALYTIC PDE ENGINE ===================== */
 const canvas = document.getElementById("glcanvas");
 const gl = canvas.getContext("webgl2", { antialias: false, preserveDrawingBuffer: true });
 if (!gl) {
-  document.getElementById("hud").textContent = "WebGL2 is required for this analytic shader demo.";
+  document.getElementById("hudLeft").textContent = "WebGL2 is required for this analytic shader studio.";
   throw new Error("WebGL2 unavailable");
 }
 gl.getExtension("EXT_color_buffer_float");
@@ -238,6 +663,10 @@ uniform vec2 uCenter;
 uniform float uZoom;
 uniform float uGlobalSigma;
 uniform int uMode;
+uniform int uSplitEnabled;
+uniform float uSplitX;
+uniform float uTime;
+uniform int uAnimate;
 uniform vec3 uBgConst;
 uniform vec3 uBgGradX;
 uniform vec3 uBgGradY;
@@ -245,17 +674,17 @@ uniform vec3 uBgGradY;
 const float INV_TWO_PI = 0.15915494309189535;
 const float INV_FOUR_PI = 0.07957747154594767;
 
-void main() {
-  vec2 q = uCenter + vec2((vUv.x * 2.0 - 1.0), (1.0 - vUv.y * 2.0)) / uZoom;
-  vec3 acc = (uMode == 2) ? vec3(0.5) : (uBgConst + q.x * uBgGradX + q.y * uBgGradY);
-  float minDist = 1e9;
+vec3 evalField(vec2 q, out float minDist) {
+  vec3 acc = (uMode == 2) ? vec3(0.45) : (uBgConst + q.x * uBgGradX + q.y * uBgGradY);
+  minDist = 1e9;
+  float breath = (uAnimate == 1) ? (1.0 + 0.14 * sin(uTime * 1.9)) : 1.0;
 
   for (int i = 0; i < 1024; i++) {
     if (i >= uNumSegs) break;
-    vec4 ab = texelFetch(uSegs, ivec2(i, 0), 0);
+    vec4 ab   = texelFetch(uSegs, ivec2(i, 0), 0);
     vec4 gm_s = texelFetch(uSegs, ivec2(i, 1), 0);
-    vec4 gd = texelFetch(uSegs, ivec2(i, 2), 0);
-    vec4 mm = texelFetch(uSegs, ivec2(i, 3), 0);
+    vec4 gd   = texelFetch(uSegs, ivec2(i, 2), 0);
+    vec4 mm   = texelFetch(uSegs, ivec2(i, 3), 0);
 
     vec2 a = ab.xy;
     vec2 b = ab.zw;
@@ -272,8 +701,7 @@ void main() {
 
     if (uMode == 3) {
       float proj = clamp(x_par, 0.0, L);
-      vec2 closest = a + proj * tau;
-      minDist = min(minDist, length(q - closest));
+      minDist = min(minDist, length(q - (a + proj * tau)));
     }
 
     float sig_eff_sq = gm_s.w * gm_s.w + uGlobalSigma * uGlobalSigma;
@@ -285,7 +713,7 @@ void main() {
     float qL_sq = 0.25 * L_sq;
     float A = atan(L * h, u_m_sq - qL_sq + h_sq);
 
-    if (uMode == 0 || uMode == 1 || uMode == 3) {
+    if (uMode != 2) {
       float D = u_m_sq + qL_sq + h_sq;
       float ratio = clamp((L * u_m) / D, -0.999999, 0.999999);
       float B = 0.5 * log((1.0 + ratio) / (1.0 - ratio));
@@ -294,23 +722,65 @@ void main() {
       acc += w_mid * gm_s.rgb + w_lin * gd.rgb;
     }
 
-    if (uMode == 0 || uMode == 2 || uMode == 3) {
+    if (uMode != 1) {
       float u0 = -x_par;
       float u1 = L - x_par;
       float r1_sq = u1 * u1 + h_sq;
       float r0_sq = u0 * u0 + h_sq;
       float integ = u1 * log(r1_sq) - u0 * log(r0_sq) - 2.0 * L + 2.0 * h * A;
-      acc += (-INV_FOUR_PI * integ) * mm.rgb;
+      acc += (-INV_FOUR_PI * integ) * mm.rgb * breath;
     }
   }
+  return acc;
+}
 
-  vec3 col = clamp(acc, 0.0, 1.0);
-  if (uMode == 3) {
-    float px = 2.0 / (uZoom * 1024.0);
-    float edge = smoothstep(2.4 * px, 0.8 * px, minDist);
-    col = mix(col, vec3(0.22, 0.95, 1.0), edge * 0.9);
+void main() {
+  vec2 q = uCenter + vec2((vUv.x * 2.0 - 1.0), (vUv.y * 2.0 - 1.0)) / uZoom;
+  bool isRasterSide = (uSplitEnabled == 1 && vUv.x < uSplitX);
+  if (isRasterSide) {
+    // Authentic 256x256 raster grid quantization in world space [-1, 1]^2
+    float grid = 256.0;
+    q = (floor((q * 0.5 + 0.5) * grid) + 0.5) / grid * 2.0 - 1.0;
   }
-  fragColor = vec4(col, 1.0);
+
+  float minDist = 1e9;
+  vec3 raw = evalField(q, minDist);
+  vec3 col = clamp(raw, 0.0, 1.0);
+
+  if (uMode == 4) {
+    // Equipotential Neon Contours
+    float luma = dot(raw, vec3(0.299, 0.587, 0.114));
+    float freq = 34.0;
+    float iso = abs(fract(luma * freq + (uAnimate == 1 ? uTime * 0.25 : 0.0)) - 0.5);
+    float fw = max(fwidth(luma * freq), 0.015);
+    float line = 1.0 - smoothstep(0.0, fw * 1.45, iso);
+    vec3 neon = mix(vec3(0.10, 0.88, 1.0), vec3(1.0, 0.35, 0.78), clamp(luma * 1.2, 0.0, 1.0));
+    col = mix(col * 0.55 + vec3(0.02, 0.04, 0.09), neon, line * 0.92);
+  } else if (uMode == 5) {
+    // Gradient Laser Field |∇u|
+    vec3 gx = dFdx(raw);
+    vec3 gy = dFdy(raw);
+    float mag = length(gx) + length(gy);
+    float glow = clamp(pow(mag * 18.0, 0.78), 0.0, 1.0);
+    vec3 plasma = mix(
+      vec3(0.02, 0.03, 0.08),
+      mix(vec3(0.08, 0.75, 1.0), vec3(1.0, 0.35, 0.72), glow),
+      glow
+    );
+    col = plasma + vec3(1.0, 0.92, 0.75) * smoothstep(0.75, 1.0, glow) * 0.55;
+  } else if (uMode == 3 && !isRasterSide) {
+    float px = 2.0 / (uZoom * 960.0);
+    float edge = smoothstep(2.4 * px, 0.7 * px, minDist);
+    col = mix(col, vec3(0.22, 0.96, 1.0), edge * 0.92);
+  }
+
+  // Subtle filmic vignette at low zoom
+  if (uZoom < 2.2) {
+    float v = length(vUv - 0.5);
+    col *= 1.0 - 0.18 * smoothstep(0.38, 0.85, v) * (1.0 - (uZoom - 1.0) / 1.2);
+  }
+
+  fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
 }`;
 
 function compile(type, src) {
@@ -326,8 +796,8 @@ gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, fsSrc));
 gl.linkProgram(prog);
 gl.useProgram(prog);
 
-const buf = gl.createBuffer();
-gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+const quadBuf = gl.createBuffer();
+gl.bindBuffer(gl.ARRAY_BUFFER, quadBuf);
 gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, 1,1]), gl.STATIC_DRAW);
 const locPos = gl.getAttribLocation(prog, "aPos");
 gl.enableVertexAttribArray(locPos);
@@ -340,13 +810,31 @@ gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
 gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
 gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
 gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-gl.uniform1i(gl.getUniformLocation(prog, "uSegs"), 0);
 
-// Helpers to build pure-procedural analytic CP segments
-function addClosedPoly(segs, pts, gCol, sig, mCol = [0, 0, 0]) {
-  const n = pts.length;
+const U = {};
+for (const name of [
+  "uSegs","uNumSegs","uCenter","uZoom","uGlobalSigma","uMode",
+  "uSplitEnabled","uSplitX","uTime","uAnimate","uBgConst","uBgGradX","uBgGradY"
+]) {
+  U[name] = gl.getUniformLocation(prog, name);
+}
+gl.uniform1i(U.uSegs, 0);
+
+/* ===================== 3. PURE-PROCEDURAL ARTISTIC SCENES ===================== */
+function signedArea(pts) {
+  let a = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i], q = pts[(i + 1) % pts.length];
+    a += p[0] * q[1] - q[0] * p[1];
+  }
+  return 0.5 * a;
+}
+
+function addClosedPoly(segs, pts, gCol, sig, mCol = [0, 0, 0], autoCCW = true) {
+  const poly = (autoCCW && signedArea(pts) < 0) ? pts.slice().reverse() : pts;
+  const n = poly.length;
   for (let i = 0; i < n; i++) {
-    const a = pts[i], b = pts[(i + 1) % n];
+    const a = poly[i], b = poly[(i + 1) % n];
     segs.push([a[0], a[1], b[0], b[1], gCol[0], gCol[1], gCol[2], sig, 0, 0, 0, mCol[0], mCol[1], mCol[2]]);
   }
 }
@@ -363,12 +851,25 @@ function addOpenCurve(segs, pts, gFn, sig, mCol = [0, 0, 0]) {
   }
 }
 
+function addCircle(segs, cx, cy, rx, ry, n, gCol, sig, mCol = [0,0,0], ccw = true) {
+  const pts = [];
+  for (let i = 0; i < n; i++) {
+    const th = (ccw ? 1 : -1) * (2 * Math.PI * i) / n;
+    pts.push([cx + rx * Math.cos(th), cy + ry * Math.sin(th)]);
+  }
+  addClosedPoly(segs, pts, gCol, sig, mCol);
+}
+
+function addRect(segs, x0, y0, x1, y1, gCol, sig, mCol = [0,0,0]) {
+  // CCW in math coords (y up, note our shader maps vUv.y=1 -> y=-1, so y increases downward in screen!)
+  // Let's keep consistent orientation: in shader q.y = 1 - 2*vUv.y, so +y is UP on screen!
+  addClosedPoly(segs, [[x0,y0],[x1,y0],[x1,y1],[x0,y1]], gCol, sig, mCol);
+}
+
 function enforceZeroNetCharge(segs) {
   let sumL = 0, sumM = [0, 0, 0];
-  const lens = [];
   for (const s of segs) {
     const L = Math.hypot(s[2] - s[0], s[3] - s[1]);
-    lens.push(L);
     sumL += L;
     sumM[0] += s[11] * L; sumM[1] += s[12] * L; sumM[2] += s[13] * L;
   }
@@ -380,153 +881,464 @@ function enforceZeroNetCharge(segs) {
   return segs;
 }
 
-function buildSakura(tFlow = 0.0) {
+/* Scene 1: Cyber Torii & Reflecting Koi Moon (~310 segments) */
+function buildTorii() {
   const segs = [];
-  const N = 120;
-  // Smooth curve-shortening homotopy from 5-petal blossom (t=0) to shrinking circle (t=1)
-  const amp = 0.21 * Math.pow(1 - tFlow, 1.35);
-  const scale = 0.54 * (1 - 0.82 * tFlow) + 0.04;
-  const petalPts = [];
-  for (let i = 0; i < N; i++) {
-    const th = (2 * Math.PI * i) / N;
-    const r = scale + amp * Math.cos(5 * th) * (1 - 0.15 * Math.sin(10 * th));
-    petalPts.push([r * Math.cos(th), r * Math.sin(th)]);
+  // 1. Giant luminous coral-gold moon (closed circle + warm SLP halo!)
+  addCircle(segs, 0.0, 0.24, 0.44, 0.44, 56, [0.96, 0.56, 0.36], 0.0015, [0.55, 0.26, 0.16]);
+  // Inner moon highlight crescent halo (soft H0^1 arc)
+  const moonArc = [];
+  for (let i = 0; i <= 24; i++) {
+    const th = 0.25 + 2.6 * (i / 24);
+    moonArc.push([0.37 * Math.cos(th), 0.24 + 0.37 * Math.sin(th)]);
   }
-  addClosedPoly(segs, petalPts, [0.92, 0.34, 0.58], 0.001, [0.18, 0.02, 0.08]);
+  addOpenCurve(segs, moonArc, (u) => {
+    const s = Math.sin(Math.PI * u);
+    return [0.22 * s, 0.36 * s, 0.24 * s];
+  }, 0.025, [0.35, 0.28, 0.12]);
 
-  // Inner golden stamen circle (closed H1 cycle)
-  const corePts = [];
-  const rCore = 0.16 * (1 - 0.75 * tFlow) + 0.02;
-  for (let i = 0; i < 48; i++) {
-    const th = (2 * Math.PI * i) / 48;
-    corePts.push([rCore * Math.cos(th), rCore * Math.sin(th)]);
+  // 2. Distant mountain silhouette (dark violet-indigo closed ridge)
+  const mtn = [
+    [-1.15, -0.22], [1.15, -0.22],
+    [1.15, -0.04], [0.85, 0.08], [0.58, -0.02], [0.30, 0.05],
+    [0.02, -0.05], [-0.32, 0.07], [-0.66, -0.01], [-0.94, 0.11], [-1.15, 0.02]
+  ];
+  addClosedPoly(segs, mtn, [-0.14, -0.10, 0.08], 0.004, [-0.12, -0.10, 0.10]);
+
+  // 3. Water horizon plane (deep obsidian-teal reflection pool)
+  addRect(segs, -1.15, -1.15, 1.15, -0.22, [-0.05, 0.01, 0.07], 0.003, [-0.08, -0.02, 0.10]);
+
+  // 4. Crimson Cyber Torii Gate (crisp analytic H1 geometry!)
+  const toriiCol  = [-0.52, -0.52, -0.44]; // Deep crimson against golden moon & dark indigo sky
+  const toriiDark = [-0.75, -0.62, -0.48];
+  // Left & right pillars (slightly tapered)
+  addClosedPoly(segs, [[-0.36, -0.24], [-0.28, -0.24], [-0.30, 0.38], [-0.36, 0.38]], toriiCol, 0.0008, [0.22, -0.08, -0.04]);
+  addClosedPoly(segs, [[ 0.28, -0.24], [ 0.36, -0.24], [ 0.36, 0.38], [ 0.30, 0.38]], toriiCol, 0.0008, [0.22, -0.08, -0.04]);
+  // Pillar stone bases (Nemaki)
+  addRect(segs, -0.40, -0.28, -0.24, -0.18, [-0.18, -0.14, -0.10], 0.0008);
+  addRect(segs,  0.24, -0.28,  0.40, -0.18, [-0.18, -0.14, -0.10], 0.0008);
+  // Lower tie beam (Nuki)
+  addRect(segs, -0.54, 0.22, 0.54, 0.285, toriiCol, 0.0008, [0.26, -0.06, -0.04]);
+  // Central tablet (Gakuzuka) with glowing cyan sigil
+  addRect(segs, -0.06, 0.285, 0.06, 0.40, toriiDark, 0.0008);
+  addCircle(segs, 0.0, 0.34, 0.028, 0.028, 20, [0.45, 1.35, 1.40], 0.0006, [0.35, 0.85, 0.95]);
+
+  // Curved upper lintel (Kasagi) — upward-swept Japanese eaves!
+  const kasagi = [];
+  for (let i = 0; i <= 22; i++) {
+    const u = -1 + 2 * (i / 22);
+    const x = 0.68 * u;
+    const y = 0.39 + 0.115 * u * u * u * u;
+    kasagi.push([x, y]);
   }
-  addClosedPoly(segs, corePts, [0.06, 0.52, -0.18], 0.004, [-0.45, -0.15, -0.05]);
+  for (let i = 22; i >= 0; i--) {
+    const u = -1 + 2 * (i / 22);
+    const x = 0.74 * u;
+    const y = 0.46 + 0.155 * u * u * u * u;
+    kasagi.push([x, y]);
+  }
+  addClosedPoly(segs, kasagi, toriiDark, 0.0007, [0.36, 0.02, 0.05]);
 
-  // 5 open H0^1 shading veins (g(0)=g(1)=0 => exact zero endpoint vortices!)
-  if (tFlow < 0.75) {
-    const fade = 1 - tFlow / 0.75;
-    for (let k = 0; k < 5; k++) {
-      const ang = (2 * Math.PI * k) / 5;
-      const vein = [];
-      for (let j = 0; j <= 10; j++) {
-        const u = j / 10;
-        const r = (0.18 + 0.44 * u) * (1 - 0.65 * tFlow);
-        const bend = 0.06 * Math.sin(Math.PI * u);
-        vein.push([r * Math.cos(ang + bend), r * Math.sin(ang + bend)]);
-      }
-      addOpenCurve(segs, vein, (u) => {
-        const env = Math.sin(Math.PI * u) * fade;
-        return [-0.35 * env, -0.22 * env, 0.12 * env];
-      }, 0.014, [0, 0, 0]);
+  // Glowing vermilion neon trim along the eaves (H0^1 curve)
+  const trim = [];
+  for (let i = 0; i <= 20; i++) {
+    const u = -1 + 2 * (i / 20);
+    trim.push([0.71 * u, 0.465 + 0.155 * u * u * u * u]);
+  }
+  addOpenCurve(segs, trim, (u) => {
+    const s = Math.sin(Math.PI * u);
+    return [1.15 * s, 0.28 * s, 0.38 * s];
+  }, 0.007, [0.55, 0.10, 0.20]);
+
+  // 5. Shimmering harmonic water reflections (H0^1 waves + reflected golden moon path!)
+  for (let k = 0; k < 8; k++) {
+    const y = -0.29 - k * 0.088;
+    const halfW = 0.44 - k * 0.036;
+    const wave = [];
+    for (let j = 0; j <= 14; j++) {
+      const u = j / 14;
+      const x = -halfW + 2 * halfW * u;
+      const dy = 0.010 * Math.sin(u * Math.PI * 3.0 + k * 1.2);
+      wave.push([x, y + dy]);
     }
+    const inten = 1.05 - k * 0.095;
+    addOpenCurve(segs, wave, (u) => {
+      const s = Math.sin(Math.PI * u) * inten;
+      return [0.95 * s, 0.52 * s, 0.36 * s];
+    }, 0.012, [0.46 * inten, 0.24 * inten, 0.20 * inten]);
   }
+  // Reflected crimson Torii pillars shimmering softly in the water
+  for (const px of [-0.32, 0.32]) {
+    const refP = [[px, -0.26], [px + 0.012, -0.44], [px - 0.014, -0.62], [px + 0.008, -0.78]];
+    addOpenCurve(segs, refP, (u) => {
+      const s = Math.sin(Math.PI * u);
+      return [0.78 * s, 0.16 * s, 0.24 * s];
+    }, 0.022, [0.28, 0.04, 0.08]);
+  }
+
+  // 6. Glowing cyber-lantern orbs + crisp 4-point twilight stars in upper sky
+  addCircle(segs, -0.58, 0.06, 0.045, 0.045, 22, [0.22, 0.92, 1.00], 0.001, [0.22, 0.80, 0.98]);
+  addCircle(segs,  0.58, 0.06, 0.045, 0.045, 22, [1.00, 0.42, 0.72], 0.001, [0.85, 0.24, 0.58]);
+  const star4 = (cx, cy, rO, rI) => {
+    const p = [];
+    for (let i = 0; i < 8; i++) {
+      const th = (Math.PI * i) / 4;
+      const r = (i % 2 === 0) ? rO : rI;
+      p.push([cx + r * Math.cos(th), cy + r * Math.sin(th)]);
+    }
+    return p;
+  };
+  addClosedPoly(segs, star4(-0.76, 0.72, 0.055, 0.012), [0.95, 0.96, 1.0], 0.0005, [0.35, 0.65, 0.95]);
+  addClosedPoly(segs, star4( 0.78, 0.74, 0.045, 0.010), [1.00, 0.86, 0.55], 0.0005, [0.55, 0.38, 0.12]);
+  addClosedPoly(segs, star4(-0.82, 0.34, 0.032, 0.008), [0.60, 0.90, 1.0], 0.0005);
+  addClosedPoly(segs, star4( 0.84, 0.32, 0.036, 0.008), [1.00, 0.60, 0.82], 0.0005);
+
   return {
-    title: tFlow === 0 ? "1. Sakura Harmonic Blossom (H₁ + H₀¹)" : "4. Curve-Shortening Flow (Zero Self-Intersections)",
-    desc: tFlow === 0
-      ? "A closed 5-petal H₁ cycle (exact winding limit) nested with a golden stamen cycle and 5 open H₀¹ shading veins satisfying g(v₀)=g(vₘ)=0. Zoom to 500× on any petal edge: zero pixelation!"
-      : "Drag the Flow t slider from 0 → 1 to inspect topology-preserving curve-shortening flow. Unlike Gaussian vertex diffusion (which creates 100+ self-intersections), the curve remains strictly embedded at every t.",
-    bgConst: [0.06, 0.08, 0.14],
-    bgGradX: [0.03, 0.02, 0.05],
-    bgGradY: [-0.02, 0.03, 0.06],
+    key: "torii",
+    tourTarget: [0.64, 0.54], // Zoom right onto the sweeping Torii eave tip!
+    bgConst: [0.06, 0.07, 0.16],
+    bgGradX: [0.02, 0.01, 0.04],
+    bgGradY: [0.05, 0.02, 0.08],
     segments: enforceZeroNetCharge(segs),
   };
 }
 
+/* Scene 2: Starlight Celestial Cat Silhouette (~315 segments) */
+function buildCat() {
+  const segs = [];
+  // 1. Radiant full celestial halo ring + moon aura
+  addCircle(segs, 0.0, 0.04, 0.72, 0.72, 64, [0.16, 0.26, 0.58], 0.002, [0.12, 0.24, 0.52]);
+  addCircle(segs, 0.0, 0.04, 0.65, 0.65, 64, [-0.14, -0.22, -0.48], 0.002, [-0.08, -0.14, -0.30]);
+
+  // Proper sharp-horned golden crescent lune (exact two-circle intersection!)
+  const crescent = [];
+  const cR = 0.56, rot = 0.35;
+  for (let i = 0; i <= 36; i++) {
+    const u = i / 36;
+    const th = -0.95 + 3.45 * u;
+    const x0 = cR * Math.cos(th), y0 = cR * Math.sin(th);
+    crescent.push([x0 * Math.cos(rot) - y0 * Math.sin(rot), 0.04 + x0 * Math.sin(rot) + y0 * Math.cos(rot)]);
+  }
+  for (let i = 36; i >= 0; i--) {
+    const u = i / 36;
+    const th = -0.95 + 3.45 * u;
+    // Smooth sin(pi*u) taper so BOTH horns pinch to razor-sharp mathematical points!
+    const thickness = 0.155 * Math.pow(Math.sin(Math.PI * u), 0.85);
+    const rIn = cR - thickness;
+    const x0 = rIn * Math.cos(th), y0 = rIn * Math.sin(th);
+    crescent.push([x0 * Math.cos(rot) - y0 * Math.sin(rot), 0.04 + x0 * Math.sin(rot) + y0 * Math.cos(rot)]);
+  }
+  addClosedPoly(segs, crescent, [0.98, 0.78, 0.32], 0.0008, [0.46, 0.32, 0.08]);
+
+  // 2. Sleek stylized obsidian cat head (smooth curved cheeks) + pointed ears + arched back
+  const catHead = [
+    [ 0.00, -0.14], [ 0.11, -0.12], [ 0.21, -0.06], [ 0.28,  0.03], [ 0.32,  0.14],
+    [ 0.33,  0.25], [ 0.39,  0.54], [ 0.22,  0.39], [ 0.13,  0.35], [ 0.05,  0.345],
+    [ 0.00,  0.35], [-0.05,  0.345], [-0.13,  0.35], [-0.22,  0.39], [-0.39,  0.54],
+    [-0.33,  0.25], [-0.32,  0.14], [-0.28,  0.03], [-0.21, -0.06], [-0.11, -0.12]
+  ];
+  addClosedPoly(segs, catHead, [-0.18, -0.18, -0.22], 0.0007, [-0.28, -0.24, -0.12]);
+
+  // Inner sakura-pink ear triangles (bright luminous pink!)
+  addClosedPoly(segs, [[-0.29, 0.27], [-0.20, 0.34], [-0.34, 0.46]], [1.05, 0.42, 0.72], 0.0010);
+  addClosedPoly(segs, [[ 0.20, 0.34], [ 0.29, 0.27], [ 0.34, 0.46]], [1.05, 0.42, 0.72], 0.0010);
+
+  // Sleek seated body + sweeping S-curve tail
+  const body = [
+    [-0.19, -0.12], [-0.28, -0.34], [-0.30, -0.54], [-0.24, -0.66],
+    [ 0.26, -0.66], [ 0.32, -0.52], [ 0.30, -0.32], [ 0.19, -0.12]
+  ];
+  addClosedPoly(segs, body, [-0.18, -0.18, -0.22], 0.0009, [-0.22, -0.20, -0.10]);
+
+  // Crisp glowing cyan rim-light H0^1 aura along the left cheek & ear silhouette
+  const rimL = [[-0.21, -0.06], [-0.28, 0.03], [-0.32, 0.14], [-0.33, 0.25], [-0.39, 0.54]];
+  addOpenCurve(segs, rimL, (u) => {
+    const s = Math.sin(Math.PI * u);
+    return [0.20 * s, 0.75 * s, 0.95 * s];
+  }, 0.008, [0.12, 0.45, 0.65]);
+
+  // Sweeping luminous tail (H0^1 curved ribbon)
+  const tail = [];
+  for (let i = 0; i <= 24; i++) {
+    const u = i / 24;
+    const x = 0.24 + 0.42 * Math.sin(u * Math.PI * 0.95) + 0.06 * Math.sin(u * Math.PI * 2.1);
+    const y = -0.62 + 0.46 * u + 0.14 * Math.sin(u * Math.PI * 1.6);
+    tail.push([x, y]);
+  }
+  addOpenCurve(segs, tail, (u) => {
+    const s = Math.sin(Math.PI * u);
+    return [0.22 * s, 0.85 * s, 0.98 * s];
+  }, 0.014, [0.15, 0.55, 0.75]);
+
+  // 3. Iconic glowing heterochromia cat eyes! (Left Cyan, Right Gold, razor-sharp vertical pupils)
+  const lEye = [[-0.21, 0.12], [-0.13, 0.06], [-0.05, 0.10], [-0.12, 0.18]];
+  addClosedPoly(segs, lEye, [0.24, 1.08, 1.12], 0.0005, [0.25, 0.85, 0.95]);
+  addClosedPoly(segs, [[-0.142, 0.075], [-0.122, 0.075], [-0.118, 0.165], [-0.138, 0.165]], [-0.24, -1.00, -1.02], 0.0004);
+  addCircle(segs, -0.105, 0.145, 0.015, 0.015, 14, [0.98, 0.99, 1.0], 0.0004);
+
+  const rEye = [[0.05, 0.10], [0.13, 0.06], [0.21, 0.12], [0.12, 0.18]];
+  addClosedPoly(segs, rEye, [1.10, 0.86, 0.22], 0.0005, [0.85, 0.62, 0.10]);
+  addClosedPoly(segs, [[0.118, 0.075], [0.138, 0.075], [0.142, 0.165], [0.122, 0.165]], [-1.02, -0.80, -0.18], 0.0004);
+  addCircle(segs, 0.152, 0.145, 0.015, 0.015, 14, [1.0, 0.98, 0.94], 0.0004);
+
+  // Tiny pink diamond nose, ribbon collar & golden bell
+  addClosedPoly(segs, [[0.0, -0.01], [0.022, 0.015], [0.0, 0.028], [-0.022, 0.015]], [1.05, 0.48, 0.72], 0.0005);
+  addRect(segs, -0.18, -0.19, 0.18, -0.145, [0.94, 0.20, 0.44], 0.0008);
+  addCircle(segs, 0.0, -0.21, 0.044, 0.044, 20, [1.08, 0.84, 0.24], 0.0008, [0.55, 0.40, 0.06]);
+
+  // Razor-sharp closed needle whiskers (no cloudy dipole halo!)
+  for (const sgn of [-1, 1]) {
+    addClosedPoly(segs, [[sgn*0.23, 0.02], [sgn*0.44, 0.045], [sgn*0.23, 0.010]], [0.65, 0.90, 1.0], 0.0006);
+    addClosedPoly(segs, [[sgn*0.22, -0.025], [sgn*0.42, -0.035], [sgn*0.22, -0.035]], [0.65, 0.90, 1.0], 0.0006);
+  }
+
+  // 4. Floating H0^1 rim-light arcs around ears & 4-point star sparkles
+  const starPts = (cx, cy, rOut, rIn) => {
+    const p = [];
+    for (let i = 0; i < 8; i++) {
+      const th = (Math.PI * i) / 4;
+      const r = (i % 2 === 0) ? rOut : rIn;
+      p.push([cx + r * Math.cos(th), cy + r * Math.sin(th)]);
+    }
+    return p;
+  };
+  addClosedPoly(segs, starPts(-0.62,  0.56, 0.085, 0.020), [0.95, 0.92, 1.0], 0.0006, [0.45, 0.75, 0.95]);
+  addClosedPoly(segs, starPts( 0.60,  0.50, 0.065, 0.015), [1.0, 0.84, 0.42], 0.0006, [0.65, 0.45, 0.12]);
+  addClosedPoly(segs, starPts(-0.66, -0.34, 0.055, 0.013), [0.95, 0.46, 0.80], 0.0006, [0.65, 0.22, 0.55]);
+
+  return {
+    key: "catgirl",
+    tourTarget: [-0.13, 0.12], // Zoom 1000x straight into the glowing cyan cat eye!
+    bgConst: [0.05, 0.06, 0.15],
+    bgGradX: [0.03, 0.01, 0.06],
+    bgGradY: [-0.02, 0.03, 0.07],
+    segments: enforceZeroNetCharge(segs),
+  };
+}
+
+/* Scene 3: Live PDE Sketchpad (starts with a sleek glowing welcome motif + user strokes) */
+let userStrokes = [];
+function buildSketchBase() {
+  const segs = [];
+  // Subtle geometric starter frame so canvas looks inviting immediately
+  if (userStrokes.length === 0) {
+    addCircle(segs, 0.0, 0.0, 0.46, 0.46, 56, [0.16, 0.42, 0.78], 0.002, [0.10, 0.24, 0.45]);
+    const arc = [];
+    for (let i = 0; i <= 24; i++) {
+      const th = -0.9 + 2.4 * (i / 24);
+      arc.push([0.58 * Math.cos(th), 0.58 * Math.sin(th)]);
+    }
+    addOpenCurve(segs, arc, (u) => {
+      const s = Math.sin(Math.PI * u);
+      return [0.95 * s, 0.32 * s, 0.68 * s];
+    }, 0.016, [0.32, 0.08, 0.24]);
+  }
+  return {
+    key: "sketch",
+    tourTarget: [0.46, 0.0],
+    bgConst: [0.06, 0.08, 0.14],
+    bgGradX: [0.02, 0.02, 0.04],
+    bgGradY: [-0.02, 0.02, 0.05],
+    segments: segs,
+  };
+}
+
+/* Scene 4: Gothic Rose Curve-Shortening Flow vs Gaussian Vertex Noise */
+let flowT = 0.0, flowPlaying = false, showGaussianNoise = false;
+function buildFlowScene(tVal, noisy) {
+  const segs = [];
+  const N = 132;
+  const pts = [];
+  const amp1 = 0.24 * Math.pow(1 - tVal, 1.3);
+  const amp2 = 0.09 * Math.pow(1 - tVal, 1.8);
+  const baseR = 0.54 * (1 - 0.72 * tVal) + 0.09;
+  for (let i = 0; i < N; i++) {
+    const th = (2 * Math.PI * i) / N;
+    let r = baseR + amp1 * Math.cos(6 * th) + amp2 * Math.cos(12 * th);
+    let x = r * Math.cos(th);
+    let y = r * Math.sin(th);
+    if (noisy) {
+      // Deterministic pseudo-random Gaussian-like tangling scaled by tVal (or fixed 0.35 if t=0)
+      const mag = 0.16 * Math.max(tVal, 0.42);
+      const jx = Math.sin(i * 12.9898 + 1.3) * Math.cos(i * 78.233);
+      const jy = Math.cos(i * 45.164 + 2.7) * Math.sin(i * 93.719);
+      x += mag * jx;
+      y += mag * jy;
+    }
+    pts.push([x, y]);
+  }
+  const fillCol = noisy ? [0.94, 0.24, 0.38] : [0.22, 0.72, 0.98];
+  const monoCol = noisy ? [0.40, -0.10, 0.10] : [0.10, 0.34, 0.55];
+  addClosedPoly(segs, pts, fillCol, 0.0012, monoCol);
+
+  // Inner counter-rotating harmonic core
+  const inner = [];
+  const rIn = (0.24 + 0.08 * (1 - tVal)) * (1 - 0.65 * tVal) + 0.04;
+  for (let i = 0; i < 64; i++) {
+    const th = (2 * Math.PI * i) / 64;
+    const r = rIn + 0.06 * Math.pow(1 - tVal, 1.5) * Math.cos(6 * th + Math.PI / 6);
+    inner.push([r * Math.cos(th), r * Math.sin(th)]);
+  }
+  addClosedPoly(segs, inner, [0.76, 0.20, 0.65], 0.002, [-0.15, -0.25, 0.35]);
+
+  return {
+    key: "flow",
+    tourTarget: [baseR + amp1, 0.0],
+    bgConst: [0.05, 0.07, 0.13],
+    bgGradX: [0.03, 0.01, 0.05],
+    bgGradY: [-0.02, 0.03, 0.05],
+    segments: enforceZeroNetCharge(segs),
+  };
+}
+
+/* Scene 5: Endpoint-Vortex Cancellation Lab */
+let vortexCleanBoth = false;
 function buildVortexLab() {
   const segs = [];
-  // Left open arc: H0^1 (g(0)=g(1)=0) => VORTEX-FREE!
   const leftArc = [];
   for (let i = 0; i <= 40; i++) {
     const u = i / 40;
-    const ang = -1.1 + 2.2 * u;
-    leftArc.push([-0.46 + 0.30 * Math.cos(ang), 0.45 * Math.sin(ang)]);
+    const ang = -1.15 + 2.30 * u;
+    leftArc.push([-0.46 + 0.32 * Math.cos(ang), 0.50 * Math.sin(ang)]);
   }
   addOpenCurve(segs, leftArc, (u) => {
     const s = Math.sin(Math.PI * u);
-    return [0.20 * s, 0.78 * s, 0.95 * s];
-  }, 0.004);
+    return [0.15 * s, 0.85 * s, 0.98 * s];
+  }, 0.0035, [0.08, 0.25, 0.35]);
 
-  // Right open arc: unconstrained constant jump g != 0 => VISIBLE ENDPOINT VORTICES!
   const rightArc = [];
   for (let i = 0; i <= 40; i++) {
     const u = i / 40;
-    const ang = -1.1 + 2.2 * u;
-    rightArc.push([0.46 - 0.30 * Math.cos(ang), 0.45 * Math.sin(ang)]);
+    const ang = -1.15 + 2.30 * u;
+    rightArc.push([0.46 - 0.32 * Math.cos(ang), 0.50 * Math.sin(ang)]);
   }
-  addOpenCurve(segs, rightArc, () => [0.95, 0.35, 0.45], 0.004);
+  addOpenCurve(segs, rightArc, (u) => {
+    if (vortexCleanBoth) {
+      const s = Math.sin(Math.PI * u);
+      return [0.96 * s, 0.40 * s, 0.68 * s];
+    }
+    return [0.96, 0.34, 0.46];
+  }, 0.0035, [0.22, -0.05, 0.10]);
 
   return {
-    title: "2. Endpoint-Vortex Cancellation Theorem",
-    desc: "Direct visual proof of open_h01_chain_vortex_cancellation: Left arc enforces g ∈ H₀¹ (vanishing at endpoints) -> completely clean harmonic shading with zero branch-cut singularities. Right arc has constant jump g ≠ 0 -> sharp dipole vortices bleed from both endpoints!",
-    bgConst: [0.22, 0.24, 0.30],
+    key: "vortex",
+    tourTarget: [0.46 - 0.32 * Math.cos(1.15), 0.50 * Math.sin(1.15)], // Right upper vortex endpoint!
+    bgConst: [0.18, 0.20, 0.28],
     bgGradX: [0.0, 0.0, 0.0],
     bgGradY: [0.0, 0.0, 0.0],
     segments: enforceZeroNetCharge(segs),
   };
 }
 
-function buildStarlight() {
+/* Scene 6: Luminous Neon Sakura */
+function buildSakura() {
   const segs = [];
-  // Outer sapphire ring
-  const ring = [];
-  for (let i = 0; i < 96; i++) {
-    const th = (2 * Math.PI * i) / 96;
-    ring.push([0.74 * Math.cos(th), 0.74 * Math.sin(th)]);
+  const N = 120;
+  const petalPts = [];
+  for (let i = 0; i < N; i++) {
+    const th = (2 * Math.PI * i) / N;
+    const r = 0.54 + 0.22 * Math.cos(5 * th) * (1 - 0.18 * Math.sin(10 * th));
+    petalPts.push([r * Math.cos(th), r * Math.sin(th)]);
   }
-  addClosedPoly(segs, ring, [0.10, 0.28, 0.62], 0.002, [0.15, 0.22, 0.40]);
+  addClosedPoly(segs, petalPts, [0.94, 0.34, 0.62], 0.001, [0.24, 0.04, 0.16]);
 
-  // 4-pointed starlight cycle (counter-oriented inner cutout + bright cyan fill)
-  const star = [];
-  for (let i = 0; i < 120; i++) {
-    const th = (2 * Math.PI * i) / 120;
-    const r = 0.34 + 0.26 * Math.cos(4 * th) + 0.06 * Math.cos(8 * th);
-    star.push([r * Math.cos(th), r * Math.sin(th)]);
-  }
-  addClosedPoly(segs, star, [0.15, 0.56, 0.34], 0.001, [-0.25, 0.35, 0.55]);
-
-  // Inner opposite-oriented core (winding cancellation demo!)
-  const hole = [];
-  for (let i = 0; i < 64; i++) {
-    const th = -(2 * Math.PI * i) / 64;
-    hole.push([0.16 * Math.cos(th), 0.16 * Math.sin(th)]);
-  }
-  addClosedPoly(segs, hole, [0.20, 0.55, 0.65], 0.002, [0.20, -0.40, -0.60]);
-
-  // 4 soft harmonic glow arcs (SLP monopoles)
-  for (let k = 0; k < 4; k++) {
-    const base = (Math.PI * 0.25) + (Math.PI * 0.5) * k;
-    const arc = [];
-    for (let j = 0; j <= 12; j++) {
-      const th = base - 0.35 + 0.70 * (j / 12);
-      arc.push([0.52 * Math.cos(th), 0.52 * Math.sin(th)]);
+  addCircle(segs, 0, 0, 0.15, 0.15, 44, [0.08, 0.56, -0.16], 0.003, [-0.32, 0.15, -0.10]);
+  for (let k = 0; k < 5; k++) {
+    const ang = (2 * Math.PI * k) / 5;
+    const vein = [];
+    for (let j = 0; j <= 10; j++) {
+      const u = j / 10;
+      const r = 0.18 + 0.45 * u;
+      const bend = 0.07 * Math.sin(Math.PI * u);
+      vein.push([r * Math.cos(ang + bend), r * Math.sin(ang + bend)]);
     }
-    addOpenCurve(segs, arc, (u) => {
-      const e = Math.sin(Math.PI * u);
-      return [0.42 * e, 0.15 * e, 0.55 * e];
-    }, 0.025, [0.35, -0.10, 0.30]);
+    addOpenCurve(segs, vein, (u) => {
+      const env = Math.sin(Math.PI * u);
+      return [-0.32 * env, -0.18 * env, 0.22 * env];
+    }, 0.014, [0.12, 0.05, 0.18]);
   }
+  // 3 floating drifting mini sakura petals for atmospheric depth
+  const miniPetal = (cx, cy, sc, ang) => {
+    const p = [];
+    for (let i = 0; i < 16; i++) {
+      const th = (2 * Math.PI * i) / 16;
+      const x0 = sc * (1.2 * Math.cos(th));
+      const y0 = sc * (0.65 * Math.sin(th) * (1 - 0.25 * Math.cos(th)));
+      p.push([cx + x0 * Math.cos(ang) - y0 * Math.sin(ang), cy + x0 * Math.sin(ang) + y0 * Math.cos(ang)]);
+    }
+    addClosedPoly(segs, p, [0.96, 0.56, 0.78], 0.001, [0.18, 0.06, 0.16]);
+  };
+  miniPetal(-0.68,  0.64, 0.065, 0.5);
+  miniPetal( 0.70, -0.58, 0.055, -0.7);
+  miniPetal(-0.64, -0.62, 0.045, 1.1);
 
   return {
-    title: "3. Nested Winding & Dipole Harmonic Shading",
-    desc: "Demonstrates exact additive superposition of nested opposite-orientation H₁ cycles (winding cancellation at the core) combined with smooth SLP monopole shading currents. Switch Mode to inspect DLP vs SLP independently.",
-    bgConst: [0.05, 0.07, 0.12],
-    bgGradX: [0.04, 0.01, 0.06],
-    bgGradY: [-0.03, 0.04, 0.05],
+    key: "sakura",
+    tourTarget: [0.76, 0.0],
+    bgConst: [0.05, 0.06, 0.14],
+    bgGradX: [0.03, 0.01, 0.05],
+    bgGradY: [-0.02, 0.03, 0.06],
     segments: enforceZeroNetCharge(segs),
   };
 }
 
-let currentField = null;
-let center = [0.0, 0.0], zoom = 1.0, globalSigma = 0.0018, mode = 0, flowT = 0.15;
-let dragging = false, lastX = 0, lastY = 0;
+/* ===================== 4. INTERACTIVE STATE & SKETCHPAD ===================== */
+const PALETTE = [
+  { hex: "#38bdf8", rgb: [0.22, 0.78, 0.98] },
+  { hex: "#f472b6", rgb: [0.96, 0.38, 0.70] },
+  { hex: "#fbbf24", rgb: [0.98, 0.74, 0.20] },
+  { hex: "#34d399", rgb: [0.20, 0.88, 0.62] },
+  { hex: "#a78bfa", rgb: [0.68, 0.46, 0.98] },
+  { hex: "#fb7185", rgb: [0.98, 0.34, 0.44] },
+  { hex: "#f8fafc", rgb: [0.92, 0.95, 1.00] },
+  { hex: "#0f172a", rgb: [-0.75, -0.70, -0.58] },
+];
 
-function uploadField(field) {
-  currentField = field;
-  const N = field.segments.length;
+let currentSceneKey = "torii";
+let baseField = null;
+let combinedSegs = [];
+let center = [0.0, 0.0], zoom = 1.0, globalSigma = 0.0012, mode = 0;
+let splitEnabled = false, splitX = 0.5, draggingSplit = false;
+let animateGlow = true, paintOverlay = false;
+let brushType = "closed", brushColor = PALETTE[0].rgb;
+let activeStroke = null;
+let draggingPan = false, lastX = 0, lastY = 0;
+let tourActive = false, tourStart = 0;
+let lastFrameMs = 0, frameCount = 0, fpsTimer = performance.now(), currentFps = 60;
+
+function strokeToSegments(stroke) {
+  const segs = [];
+  const pts = stroke.pts;
+  if (pts.length < 2) return segs;
+  const c = stroke.color;
+  if (stroke.type === "closed") {
+    addClosedPoly(segs, pts, c, 0.0012, [c[0]*0.25, c[1]*0.25, c[2]*0.25]);
+  } else if (stroke.type === "h01") {
+    addOpenCurve(segs, pts, (u) => {
+      const s = Math.sin(Math.PI * u);
+      return [c[0]*s, c[1]*s, c[2]*s];
+    }, 0.015, [c[0]*0.30, c[1]*0.30, c[2]*0.30]);
+  } else {
+    // Deliberate unconstrained constant jump -> creates visible endpoint dipole vortices!
+    addOpenCurve(segs, pts, () => c, 0.004, [0, 0, 0]);
+  }
+  return segs;
+}
+
+function rebuildAndUpload() {
+  if (!baseField) return;
+  const segs = baseField.segments.map((s) => s.slice());
+  for (const st of userStrokes) {
+    for (const s of strokeToSegments(st)) segs.push(s);
+  }
+  if (activeStroke && activeStroke.pts.length >= 2) {
+    for (const s of strokeToSegments(activeStroke)) segs.push(s);
+  }
+  combinedSegs = enforceZeroNetCharge(segs.slice(0, 1020));
+  const N = Math.max(1, combinedSegs.length);
   const texData = new Float32Array(N * 4 * 4);
-  for (let i = 0; i < N; i++) {
-    const s = field.segments[i];
+  for (let i = 0; i < combinedSegs.length; i++) {
+    const s = combinedSegs[i];
     const r0 = (0 * N + i) * 4;
     texData[r0] = s[0]; texData[r0+1] = s[1]; texData[r0+2] = s[2]; texData[r0+3] = s[3];
     const r1 = (1 * N + i) * 4;
@@ -538,80 +1350,387 @@ function uploadField(field) {
   }
   gl.bindTexture(gl.TEXTURE_2D, segTex);
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, N, 4, 0, gl.RGBA, gl.FLOAT, texData);
-  gl.uniform1i(gl.getUniformLocation(prog, "uNumSegs"), N);
-  gl.uniform3fv(gl.getUniformLocation(prog, "uBgConst"), field.bgConst);
-  gl.uniform3fv(gl.getUniformLocation(prog, "uBgGradX"), field.bgGradX);
-  gl.uniform3fv(gl.getUniformLocation(prog, "uBgGradY"), field.bgGradY);
-  document.getElementById("sceneTitle").textContent = field.title;
-  document.getElementById("sceneDesc").textContent = field.desc;
-  draw();
+  gl.uniform1i(U.uNumSegs, combinedSegs.length);
+  gl.uniform3fv(U.uBgConst, baseField.bgConst);
+  gl.uniform3fv(U.uBgGradX, baseField.bgGradX);
+  gl.uniform3fv(U.uBgGradY, baseField.bgGradY);
 }
 
-function loadScene(name) {
-  document.getElementById("flowBox").style.display = (name === "flow") ? "flex" : "none";
-  if (name === "sakura") uploadField(buildSakura(0.0));
-  else if (name === "vortex") uploadField(buildVortexLab());
-  else if (name === "starlight") uploadField(buildStarlight());
-  else if (name === "flow") uploadField(buildSakura(flowT));
+function isDrawingActive() {
+  return currentSceneKey === "sketch" || paintOverlay;
 }
 
-function draw() {
-  if (!currentField) return;
+function loadScene(key, resetView = true) {
+  currentSceneKey = key;
+  tourActive = false;
+  if (resetView) { center = [0, 0]; zoom = 1.0; }
+  document.querySelectorAll(".scene-tab").forEach((el) => {
+    el.classList.toggle("active", el.dataset.scene === key);
+  });
+  if (key === "torii") baseField = buildTorii();
+  else if (key === "catgirl") baseField = buildCat();
+  else if (key === "sketch") baseField = buildSketchBase();
+  else if (key === "flow") baseField = buildFlowScene(flowT, showGaussianNoise);
+  else if (key === "vortex") baseField = buildVortexLab();
+  else if (key === "sakura") baseField = buildSakura();
+
+  document.getElementById("drawCard").classList.toggle("hidden", !isDrawingActive());
+  document.getElementById("flowCard").classList.toggle("hidden", key !== "flow");
+  document.getElementById("vortexCard").classList.toggle("hidden", key !== "vortex");
+  canvas.classList.toggle("draw-cursor", isDrawingActive());
+
+  rebuildAndUpload();
+  applyI18n();
+}
+
+/* ===================== 5. RENDER LOOP & 1000x AUTO-TOUR ===================== */
+function renderFrame(now) {
+  const tSec = now * 0.001;
+
+  if (flowPlaying && currentSceneKey === "flow") {
+    flowT = (flowT + 0.0045) % 1.0;
+    document.getElementById("flowT").value = flowT.toFixed(3);
+    document.getElementById("flowVal").textContent = flowT.toFixed(2);
+    baseField = buildFlowScene(flowT, showGaussianNoise);
+    rebuildAndUpload();
+  }
+
+  if (tourActive && baseField) {
+    const elapsed = (now - tourStart) * 0.001;
+    // 10-second smooth exponential fly-in (1x -> 900x -> 1x) with auto split-screen!
+    const phase = (elapsed % 10.0) / 10.0;
+    const bell = Math.sin(phase * Math.PI);
+    const eased = bell * bell * (3 - 2 * bell);
+    zoom = Math.pow(900.0, eased);
+    const tgt = baseField.tourTarget || [0.5, 0.0];
+    const blend = Math.min(1.0, eased * 1.35);
+    center[0] = tgt[0] * blend;
+    center[1] = tgt[1] * blend;
+    // Sweep split curtain smoothly across the zoomed edge!
+    splitEnabled = true;
+    splitX = 0.5 + 0.24 * Math.sin(elapsed * 1.4);
+    syncSplitUI();
+  }
+
   const t0 = performance.now();
   gl.viewport(0, 0, canvas.width, canvas.height);
-  gl.uniform2f(gl.getUniformLocation(prog, "uCenter"), center[0], center[1]);
-  gl.uniform1f(gl.getUniformLocation(prog, "uZoom"), zoom);
-  gl.uniform1f(gl.getUniformLocation(prog, "uGlobalSigma"), globalSigma);
-  gl.uniform1i(gl.getUniformLocation(prog, "uMode"), mode);
+  gl.uniform2f(U.uCenter, center[0], center[1]);
+  gl.uniform1f(U.uZoom, zoom);
+  gl.uniform1f(U.uGlobalSigma, globalSigma);
+  gl.uniform1i(U.uMode, mode);
+  gl.uniform1i(U.uSplitEnabled, splitEnabled ? 1 : 0);
+  gl.uniform1f(U.uSplitX, splitX);
+  gl.uniform1f(U.uTime, tSec);
+  gl.uniform1i(U.uAnimate, animateGlow ? 1 : 0);
   gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-  const dt = (performance.now() - t0).toFixed(1);
-  document.getElementById("hud").textContent =
-    `Zoom: ${zoom.toFixed(2)}× | Center: (${center[0].toFixed(3)}, ${center[1].toFixed(3)}) | σ=${globalSigma.toFixed(4)} | ${currentField.segments.length} analytic PDE segments (${dt} ms)`;
+  lastFrameMs = performance.now() - t0;
+
+  frameCount++;
+  if (now - fpsTimer >= 400) {
+    currentFps = Math.round((frameCount * 1000) / (now - fpsTimer));
+    frameCount = 0;
+    fpsTimer = now;
+    updateHUD();
+  }
+  requestAnimationFrame(renderFrame);
+}
+
+function updateHUD() {
+  const tr = I18N[lang];
+  const drawStr = isDrawingActive() ? ` | ${tr.hud_draw}` : "";
+  document.getElementById("hudLeft").textContent =
+    `${tr.hud_zoom}: ${zoom.toFixed(1)}× | σ=${globalSigma.toFixed(4)} | ${combinedSegs.length} ${tr.hud_segs}${drawStr}`;
+  document.getElementById("hudRight").textContent = `${currentFps} fps · ${lastFrameMs.toFixed(1)} ms`;
+}
+
+function syncSplitUI() {
+  const handle = document.getElementById("splitHandle");
+  const leftTag = document.getElementById("splitLeftTag");
+  const rightTag = document.getElementById("splitRightTag");
+  handle.style.display = splitEnabled ? "block" : "none";
+  leftTag.style.display = splitEnabled ? "block" : "none";
+  rightTag.style.display = splitEnabled ? "block" : "none";
+  handle.style.left = `${(splitX * 100).toFixed(2)}%`;
+  const btn = document.getElementById("splitBtn");
+  btn.textContent = splitEnabled ? I18N[lang].split_on : I18N[lang].split_off;
+  btn.classList.toggle("active-toggle", splitEnabled);
+}
+
+/* ===================== 6. I18N APPLICATION ===================== */
+function applyI18n() {
+  const tr = I18N[lang];
+  document.documentElement.lang = lang === "zh" ? "zh-CN" : (lang === "ja" ? "ja" : "en");
+  document.getElementById("appTitle").textContent = tr.title;
+  document.getElementById("repoLink").textContent = tr.repo;
+  document.getElementById("leanLink").textContent = tr.lean;
+  document.getElementById("tourBtn").textContent = tourActive ? tr.tour_stop : tr.tour;
+  document.getElementById("exportBtn").textContent = tr.export_png;
+  document.getElementById("splitLeftTag").textContent = tr.split_left;
+  document.getElementById("splitRightTag").textContent = tr.split_right;
+
+  document.querySelectorAll("[data-i18n]").forEach((el) => {
+    const k = el.dataset.i18n;
+    if (tr[k] !== undefined) el.textContent = tr[k];
+  });
+  document.getElementById("brushClosed").textContent = tr.brush_closed;
+  document.getElementById("brushH01").textContent = tr.brush_h01;
+  document.getElementById("brushVortex").textContent = tr.brush_vortex;
+  document.getElementById("undoBtn").textContent = tr.undo;
+  document.getElementById("clearDrawBtn").textContent = tr.clear;
+  document.getElementById("drawHint").textContent = tr.draw_hint;
+
+  document.getElementById("playFlowBtn").textContent = flowPlaying ? tr.pause_flow : tr.play_flow;
+  document.getElementById("noiseCompareBtn").textContent = showGaussianNoise ? tr.noise_on : tr.noise_off;
+  document.getElementById("noiseCompareBtn").classList.toggle("pink", showGaussianNoise);
+  document.getElementById("flowHint").textContent = tr.flow_hint;
+
+  document.getElementById("vortexCompareBtn").textContent = tr.vortex_compare;
+  document.getElementById("vortexCleanBtn").textContent = tr.vortex_clean;
+  document.getElementById("vortexHint").textContent = tr.vortex_hint;
+
+  document.getElementById("animBtn").textContent = animateGlow ? tr.anim_on : tr.anim_off;
+  document.getElementById("animBtn").classList.toggle("active-toggle", animateGlow);
+  document.getElementById("paintOverlayBtn").textContent = paintOverlay ? tr.paint_on : tr.paint_off;
+  document.getElementById("paintOverlayBtn").classList.toggle("active-toggle", paintOverlay);
+
+  const sc = tr.scenes[currentSceneKey];
+  if (sc) {
+    document.getElementById("sceneTitle").textContent = sc.title;
+    document.getElementById("sceneDesc").textContent = sc.desc;
+  }
+
+  document.querySelectorAll(".lang-btn").forEach((b) => {
+    b.classList.toggle("active", b.dataset.lang === lang);
+  });
+  syncSplitUI();
+  updateHUD();
+}
+
+/* ===================== 7. POINTER, ZOOM, SPLIT & DRAW EVENTS ===================== */
+function clientToWorld(clientX, clientY) {
+  const rect = canvas.getBoundingClientRect();
+  const nx = ((clientX - rect.left) / rect.width) * 2.0 - 1.0;
+  const ny = 1.0 - ((clientY - rect.top) / rect.height) * 2.0; // +y UP!
+  return [center[0] + nx / zoom, center[1] + ny / zoom];
 }
 
 canvas.addEventListener("wheel", (e) => {
   e.preventDefault();
+  tourActive = false;
+  applyI18n();
   const rect = canvas.getBoundingClientRect();
   const nx = ((e.clientX - rect.left) / rect.width) * 2.0 - 1.0;
-  const ny = ((e.clientY - rect.top) / rect.height) * 2.0 - 1.0;
+  const ny = 1.0 - ((e.clientY - rect.top) / rect.height) * 2.0;
   const wx = center[0] + nx / zoom;
   const wy = center[1] + ny / zoom;
-  const factor = e.deltaY < 0 ? 1.2 : 1.0 / 1.2;
-  zoom = Math.max(0.5, Math.min(1000.0, zoom * factor));
+  const factor = e.deltaY < 0 ? 1.22 : 1.0 / 1.22;
+  zoom = Math.max(0.5, Math.min(2000.0, zoom * factor));
   center[0] = wx - nx / zoom;
   center[1] = wy - ny / zoom;
-  draw();
+  updateHUD();
 }, { passive: false });
 
-canvas.addEventListener("mousedown", (e) => { dragging = true; lastX = e.clientX; lastY = e.clientY; });
-window.addEventListener("mouseup", () => { dragging = false; });
-window.addEventListener("mousemove", (e) => {
-  if (!dragging) return;
-  const rect = canvas.getBoundingClientRect();
-  center[0] -= ((e.clientX - lastX) / rect.width) * 2.0 / zoom;
-  center[1] -= ((e.clientY - lastY) / rect.height) * 2.0 / zoom;
-  lastX = e.clientX; lastY = e.clientY;
-  draw();
+canvas.addEventListener("pointerdown", (e) => {
+  tourActive = false;
+  canvas.setPointerCapture(e.pointerId);
+  if (isDrawingActive() && e.button === 0 && !e.shiftKey) {
+    const pt = clientToWorld(e.clientX, e.clientY);
+    activeStroke = { type: brushType, color: brushColor.slice(), pts: [pt] };
+  } else {
+    draggingPan = true;
+    lastX = e.clientX; lastY = e.clientY;
+  }
 });
 
-document.getElementById("scene").addEventListener("change", (e) => { center = [0, 0]; zoom = 1.0; loadScene(e.target.value); });
+canvas.addEventListener("pointermove", (e) => {
+  if (activeStroke) {
+    const pt = clientToWorld(e.clientX, e.clientY);
+    const prev = activeStroke.pts[activeStroke.pts.length - 1];
+    const minStep = 0.025 / zoom;
+    if (Math.hypot(pt[0] - prev[0], pt[1] - prev[1]) >= minStep && activeStroke.pts.length < 75) {
+      activeStroke.pts.push(pt);
+      if (currentSceneKey === "sketch") baseField = buildSketchBase();
+      rebuildAndUpload();
+    }
+    return;
+  }
+  if (!draggingPan) return;
+  const rect = canvas.getBoundingClientRect();
+  center[0] -= ((e.clientX - lastX) / rect.width) * 2.0 / zoom;
+  center[1] += ((e.clientY - lastY) / rect.height) * 2.0 / zoom;
+  lastX = e.clientX; lastY = e.clientY;
+  updateHUD();
+});
+
+canvas.addEventListener("pointerup", () => {
+  if (activeStroke) {
+    if (activeStroke.pts.length >= 2) {
+      userStrokes.push(activeStroke);
+    }
+    activeStroke = null;
+    if (currentSceneKey === "sketch") baseField = buildSketchBase();
+    rebuildAndUpload();
+  }
+  draggingPan = false;
+});
+
+/* Split-screen draggable divider */
+document.getElementById("splitKnob").addEventListener("pointerdown", (e) => {
+  e.stopPropagation();
+  draggingSplit = true;
+  tourActive = false;
+  applyI18n();
+});
+window.addEventListener("pointermove", (e) => {
+  if (!draggingSplit) return;
+  const rect = document.getElementById("canvasFrame").getBoundingClientRect();
+  splitX = Math.max(0.05, Math.min(0.95, (e.clientX - rect.left) / rect.width));
+  syncSplitUI();
+});
+window.addEventListener("pointerup", () => { draggingSplit = false; });
+
+/* Swatches */
+const swatchWrap = document.getElementById("swatches");
+PALETTE.forEach((p, idx) => {
+  const el = document.createElement("div");
+  el.className = "swatch" + (idx === 0 ? " active" : "");
+  el.style.background = p.hex;
+  el.addEventListener("click", () => {
+    brushColor = p.rgb;
+    document.querySelectorAll(".swatch").forEach((s) => s.classList.remove("active"));
+    el.classList.add("active");
+  });
+  swatchWrap.appendChild(el);
+});
+
+/* UI Bindings */
+document.querySelectorAll(".lang-btn").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    lang = btn.dataset.lang;
+    localStorage.setItem("geovec_lang", lang);
+    applyI18n();
+  });
+});
+
+document.querySelectorAll(".scene-tab").forEach((tab) => {
+  tab.addEventListener("click", () => loadScene(tab.dataset.scene, true));
+});
+
+document.getElementById("tourBtn").addEventListener("click", () => {
+  tourActive = !tourActive;
+  if (tourActive) {
+    tourStart = performance.now();
+    splitEnabled = true;
+  } else {
+    center = [0, 0]; zoom = 1.0;
+  }
+  applyI18n();
+});
+
+document.getElementById("splitBtn").addEventListener("click", () => {
+  splitEnabled = !splitEnabled;
+  syncSplitUI();
+});
+
+document.getElementById("exportBtn").addEventListener("click", () => {
+  const a = document.createElement("a");
+  a.download = `geovec-${currentSceneKey}-${zoom.toFixed(0)}x.png`;
+  a.href = canvas.toDataURL("image/png");
+  a.click();
+});
+
+document.getElementById("mode").addEventListener("change", (e) => {
+  mode = parseInt(e.target.value, 10);
+});
+
 document.getElementById("sigma").addEventListener("input", (e) => {
   globalSigma = parseFloat(e.target.value);
   document.getElementById("sigmaVal").textContent = globalSigma.toFixed(4);
-  draw();
 });
+
+document.getElementById("animBtn").addEventListener("click", () => {
+  animateGlow = !animateGlow;
+  applyI18n();
+});
+
+document.getElementById("paintOverlayBtn").addEventListener("click", () => {
+  paintOverlay = !paintOverlay;
+  document.getElementById("drawCard").classList.toggle("hidden", !isDrawingActive());
+  canvas.classList.toggle("draw-cursor", isDrawingActive());
+  applyI18n();
+});
+
+document.querySelectorAll("[data-brush]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    brushType = btn.dataset.brush;
+    document.querySelectorAll("[data-brush]").forEach((b) => b.classList.remove("active-toggle"));
+    btn.classList.add("active-toggle");
+  });
+});
+
+document.getElementById("undoBtn").addEventListener("click", () => {
+  userStrokes.pop();
+  if (currentSceneKey === "sketch") baseField = buildSketchBase();
+  rebuildAndUpload();
+});
+
+document.getElementById("clearDrawBtn").addEventListener("click", () => {
+  userStrokes = [];
+  if (currentSceneKey === "sketch") baseField = buildSketchBase();
+  rebuildAndUpload();
+});
+
 document.getElementById("flowT").addEventListener("input", (e) => {
   flowT = parseFloat(e.target.value);
   document.getElementById("flowVal").textContent = flowT.toFixed(2);
-  uploadField(buildSakura(flowT));
-});
-document.getElementById("mode").addEventListener("change", (e) => { mode = parseInt(e.target.value, 10); draw(); });
-document.getElementById("resetBtn").addEventListener("click", () => { center = [0, 0]; zoom = 1.0; draw(); });
-document.querySelectorAll("[data-zoom]").forEach((btn) => {
-  btn.addEventListener("click", () => { zoom = parseFloat(btn.dataset.zoom); draw(); });
+  baseField = buildFlowScene(flowT, showGaussianNoise);
+  rebuildAndUpload();
 });
 
-loadScene("sakura");
+document.getElementById("playFlowBtn").addEventListener("click", () => {
+  flowPlaying = !flowPlaying;
+  applyI18n();
+});
+
+document.getElementById("noiseCompareBtn").addEventListener("click", () => {
+  showGaussianNoise = !showGaussianNoise;
+  baseField = buildFlowScene(flowT, showGaussianNoise);
+  rebuildAndUpload();
+  applyI18n();
+});
+
+document.getElementById("vortexCompareBtn").addEventListener("click", () => {
+  vortexCleanBoth = false;
+  document.getElementById("vortexCompareBtn").classList.add("active-toggle");
+  document.getElementById("vortexCleanBtn").classList.remove("active-toggle");
+  baseField = buildVortexLab();
+  rebuildAndUpload();
+});
+
+document.getElementById("vortexCleanBtn").addEventListener("click", () => {
+  vortexCleanBoth = true;
+  document.getElementById("vortexCleanBtn").classList.add("active-toggle");
+  document.getElementById("vortexCompareBtn").classList.remove("active-toggle");
+  baseField = buildVortexLab();
+  rebuildAndUpload();
+});
+
+document.querySelectorAll("[data-zoom]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    tourActive = false;
+    zoom = parseFloat(btn.dataset.zoom);
+    if (zoom > 1.5 && baseField && baseField.tourTarget) {
+      center = baseField.tourTarget.slice();
+    } else if (zoom <= 1.0) {
+      center = [0, 0];
+    }
+    applyI18n();
+  });
+});
+
+/* Init */
+loadScene("torii", true);
+requestAnimationFrame(renderFrame);
 </script>
 </body>
 </html>
