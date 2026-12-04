@@ -6,7 +6,7 @@
 [![PyTorch + WebGL2](https://img.shields.io/badge/Runtime-PyTorch%20%2B%20WebGL2-orange.svg)](src/geovec/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-> **🚀 Try it live in your browser (zero install)**: **[60fps Infinite-Zoom WebGL2 Cauchy–Poisson Playground →](https://h1neolzr7f.github.io/geovec-math-flow/)** — 4 interactive analytic PDE scenes (Sakura Harmonic Blossom, Endpoint-Vortex Cancellation Theorem, Nested Winding, and Curve-Shortening Flow $t \in [0, 1]$), cursor-centered **1,000× zoom**, live $\sigma$ scale-homotopy slider, and DLP/SLP/Curve toggles.
+> **🚀 Try it live in your browser (zero install · 中文 / EN / 日本語)**: **[60fps Infinite-Zoom WebGL2 CPVF Studio →](https://h1neolzr7f.github.io/geovec-math-flow/)** — 6 interactive analytic PDE scenes (**Cyber Torii & Moon**, **Starlight Celestial Cat**, **Live PDE Sketchpad** where you draw closed $H_1$ regions / $H_0^1$ rim-light / dipole vortices live, **Curve-Shortening Flow vs. Gaussian Noise Cinema**, **Endpoint-Vortex Cancellation Lab**, and **Luminous Sakura**), live **256px Raster vs. Analytic CPVF split-screen curtain**, **1,000× automated fly-in tour**, **Equipotential Neon Contours & `|∇u|` Laser Field** modes, and instant PNG export.
 
 First-principles mathematical foundation, **16 Lean 4.34.1 + Mathlib formal proofs**, and PyTorch/WebGL2 implementation for **native vector-space modeling, harmonic shading, and topology-preserving generative flow** — eliminating raster pixel grids, triangle meshing, and Monte Carlo variance.
 
