@@ -1,0 +1,50 @@
+{
+  "gemini": {
+    "svg_kb": 1567.3,
+    "binary_kb": 195.48,
+    "orig_webp_kb": 100.0,
+    "regions": 960,
+    "smooth_cells": 960,
+    "ink_strokes": 1018,
+    "cubic_beziers": 13122,
+    "gradients": 959,
+    "elapsed_s": 12.96,
+    "psnr_db": 24.1
+  },
+  "deepseek": {
+    "svg_kb": 1342.4,
+    "binary_kb": 165.14,
+    "orig_webp_kb": 72.1,
+    "regions": 960,
+    "smooth_cells": 960,
+    "ink_strokes": 732,
+    "cubic_beziers": 10724,
+    "gradients": 954,
+    "elapsed_s": 11.49,
+    "psnr_db": 26.51
+  },
+  "claude": {
+    "svg_kb": 1650.1,
+    "binary_kb": 206.33,
+    "orig_webp_kb": 92.8,
+    "regions": 960,
+    "smooth_cells": 960,
+    "ink_strokes": 1155,
+    "cubic_beziers": 13957,
+    "gradients": 958,
+    "elapsed_s": 12.83,
+    "psnr_db": 23.95
+  },
+  "gpt": {
+    "svg_kb": 1571.5,
+    "binary_kb": 195.16,
+    "orig_webp_kb": 79.8,
+    "regions": 960,
+    "smooth_cells": 960,
+    "ink_strokes": 996,
+    "cubic_beziers": 13110,
+    "gradients": 955,
+    "elapsed_s": 12.87,
+    "psnr_db": 23.89
+  }
+}

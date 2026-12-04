@@ -6,7 +6,7 @@
 [![PyTorch + WebGL2](https://img.shields.io/badge/Runtime-PyTorch%20%2B%20WebGL2-orange.svg)](src/geovec/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-> **🚀 Try it live in your browser (zero install · 中文 / EN / 日本語)**: **[60fps Infinite-Zoom WebGL2 CPVF Studio →](https://h1neolzr7f.github.io/geovec-math-flow/)** — 6 interactive analytic PDE scenes (**Cyber Torii & Moon**, **Starlight Celestial Cat**, **Live PDE Sketchpad** where you draw closed $H_1$ regions / $H_0^1$ rim-light / dipole vortices live, **Curve-Shortening Flow vs. Gaussian Noise Cinema**, **Endpoint-Vortex Cancellation Lab**, and **Luminous Sakura**), live **256px Raster vs. Analytic CPVF split-screen curtain**, **1,000× automated fly-in tour**, **Equipotential Neon Contours & `|∇u|` Laser Field** modes, and instant PNG export.
+> **🚀 Try it live in your browser (zero install · 中文 / EN / 日本語)**: **[CPVF-v6 Production Anime & Analytic Vector Studio →](https://h1neolzr7f.github.io/geovec-math-flow/)** — 4 real CPU-vectorized **AI-Gijinka** anime standees (**Gemini-chan**, **DeepSeek-chan 26.51 dB**, **Claude-chan**, **ChatGPT-chan**, CC BY-NC-SA 4.0 via GenderSwapAI) with synced **24× split-screen Raster vs. CPVF-v6 SVG loupe**, **1-click Codim-1 Lineart Extraction**, **Click-to-Recolor Chroma Skin variants** & editable SVG/4K PNG export, **Zero-Server Drag-and-Drop Browser Vectorizer**, plus our **WebGL2 Analytic Cauchy–Poisson PDE Math Kernel**.
 
 First-principles mathematical foundation, **16 Lean 4.34.1 + Mathlib formal proofs**, and PyTorch/WebGL2 implementation for **native vector-space modeling, harmonic shading, and topology-preserving generative flow** — eliminating raster pixel grids, triangle meshing, and Monte Carlo variance.
 
