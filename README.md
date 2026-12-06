@@ -39,12 +39,31 @@ Independently built and audited on every commit by [GitHub Actions CI](https://g
 | **Discrete Helmholtz–Hodge Layering** | `hodge_optimality_pythagoras`, `hodge_global_min`, `hodge_curl_zero_iff_acyclic` |
 | **VarPro & Fredholm BIE / Smooth-Cell** | `varpro_global_color_optimality`, `varpro_global_color_min`, `fredholm_bie_exact_two_sided_dirichlet`, `p2_sse_sufficient_statistics_identity`, `anisotropic_apollonius_coercive` |
 
+## v11.0 Verified Mathematical Upgrades
+
+Built atop Lean 4 formalizations and errata repairs informed by original mathematical literature and Google DeepMind's [`formal-papers`](https://github.com/google-deepmind/formal-papers) corpus, accompanied by standalone Lean 4 proofs in [`lean/PadeMorozovGeoVec.lean`](lean/PadeMorozovGeoVec.lean) and a full CPU verification suite in [`tests/test_deepmind_geovec_upgrades.py`](tests/test_deepmind_geovec_upgrades.py):
+
+1. **2D Single-Layer Potential Capacity-Degeneracy Fix** ([`fredholm_bie.py`](src/geovec/fredholm_bie.py)):
+   Normalizes collocation domains to $\operatorname{diam}(\Omega) < 1$ (`[-0.35, 0.35]^2`) so the 2D logarithmic SLP operator stays strictly positive-definite (eliminating the unit-circle capacity $V(1) = -R\ln R = 0$ singularity and indefinite $R > 1$ spectrum).
+2. **Smooth Noise-Adaptive Morozov-IBP Regularization** ([`consistency_ibp.py`](src/geovec/consistency_ibp.py), [`lean/PadeMorozovGeoVec.lean`](lean/PadeMorozovGeoVec.lean)):
+   Implements robust MAD/Laplacian noise estimation and the Lean-4-proved optimal noise-adaptive Landweber/IBP step size $\omega^*(\|r\|, \delta) = \max(0, 1 - \delta / \|r\|)$ (`PadeMorozovGeoVec.optimal_adaptive_morozov_step`), doubling the guaranteed contraction basin from $\|r\| > 2\delta$ to $\|r\| > \delta$ with zero overshoot on noisy/JPEG inputs.
+3. **Gage–Hamilton Adaptive CSF Guard & Repaired Catmull–Rom $\leftrightarrow$ Bézier Conversion** ([`curvature_flow.py`](src/geovec/curvature_flow.py), [`varpro_spline.py`](src/geovec/varpro_spline.py)):
+   Adds per-loop Gage–Hamilton extinction-time step-size guards ($\Delta t < A_0 / (2\pi)$) to prevent small-detail collapse, plus exact tension-parameterized Catmull–Rom $\leftrightarrow$ Cubic Bézier conversion (repairing all 5 published errata from arXiv:2011.08232) and lossless native SVG `<path C ...>` export.
+4. **SE(2) Reeds–Shepp Untangling, TTV 2D-FFT ADMM, Repaired Polar-SVD & Exact-Unimodular `[2/2]` Padé Rotator** ([`se2_untangle_ttv.py`](src/geovec/se2_untangle_ttv.py), [`lean/PadeMorozovGeoVec.lean`](lean/PadeMorozovGeoVec.lean)):
+   - Repaired SE(2) Reeds–Shepp Riemannian metric ($G(\theta) = R_\theta \operatorname{diag}(1, \varepsilon^{-2}, \xi^2) R_\theta^\top$, fixing the missing-transpose bug in arXiv:2507.10359) and orientation-lifted X-junction curve untangling.
+   - Transformed Total Variation (TTV) multi-phase segmentation via closed-form Zhang–Xin Cardano TL1 proximal, Chen–Ye simplex projection, and exact 2D-FFT Helmholtz inversion (arXiv:2406.00571).
+   - Repaired differentiable Polar-SVD reverse-mode VJP (fixing the rectangular $m > n$ Corollary G.2 sign flip in arXiv:2609.32505, verified against finite-difference `gradcheck`).
+   - Branchless exact-unimodular `[2/2]` Padé rotator (`pade22_sincos`, `pade22_sincos_full`; `PadeMorozovGeoVec.pade22_unit_circle_and_isometry`) with zero poles ($D(\phi) \ge 144$) and $\sin^2 + \cos^2 = 1$ to $< 10^{-15}$ across all angles.
+
 ## Quick Start
 
 ```bash
 # Run synthetic mathematical invariants verification (zero external datasets required)
 pip install -e .
 python3 benchmarks/bench_math_invariants.py
+
+# Run v11.0 verified mathematical upgrades test suite (pure CPU/NumPy/SciPy/PIL)
+PYTHONPATH=src python3 -m unittest tests/test_deepmind_geovec_upgrades.py -v
 
 # Independently verify all 16 Lean 4.34.1 theorems
 cd lean && lake exe cache get && lake build GeoVecTheorems

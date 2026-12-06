@@ -23,15 +23,232 @@ from __future__ import annotations
 import math
 import time
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 import numpy as np
 from scipy.ndimage import gaussian_filter, maximum_filter
-import torch
-import torch.nn.functional as F
 
-from .cauchy_potential import INV_FOUR_PI, INV_TWO_PI, eval_dlp_segments, eval_slp_segments
-from .unified_strata import eval_ink_strokes_batched
+try:
+    import torch
+    import torch.nn.functional as F
+    from .cauchy_potential import INV_FOUR_PI, INV_TWO_PI, eval_dlp_segments, eval_slp_segments
+    from .unified_strata import eval_ink_strokes_batched
+except ImportError:  # pragma: no cover - CPU/NumPy-only environments
+    torch = None  # type: ignore[assignment]
+    F = None  # type: ignore[assignment]
+    INV_TWO_PI = 1.0 / (2.0 * math.pi)
+    INV_FOUR_PI = 1.0 / (4.0 * math.pi)
+    eval_dlp_segments = None  # type: ignore[assignment]
+    eval_slp_segments = None  # type: ignore[assignment]
+    eval_ink_strokes_batched = None  # type: ignore[assignment]
+
+
+_MAX_SAFE_HALF_EXTENT = 1.0 / (2.0 * math.sqrt(2.0)) - 1e-6  # Ensures diam([-h, h]^2) < 1
+
+
+def _is_torch_tensor(x: Any) -> bool:
+    return torch is not None and isinstance(x, torch.Tensor)
+
+
+def normalize_bie_domain(
+    a: Union[np.ndarray, "torch.Tensor"],
+    b: Union[np.ndarray, "torch.Tensor"],
+    max_half_extent: float = 0.35,
+) -> Tuple[Union[np.ndarray, "torch.Tensor"], Union[np.ndarray, "torch.Tensor"], Dict[str, Any]]:
+    """
+    Affine coordinate normalization into `[-max_half_extent, max_half_extent]^2` so that
+    `diam(Omega_norm) <= 2 * sqrt(2) * max_half_extent < 1`.
+
+    Fixes the 2D Laplace Single-Layer Potential unit-circle capacity degeneracy formally proven
+    in `PaperLib/NumericalAnalysis/BoundaryElement/SingleLayerPotential.lean`
+    (`singleLayerPotentialParam_unitCircle_const_one`, `singleLayerFormParam_pos_of_diam_lt_one`):
+      - On a circle of radius `R = 1` (diam = 2), `V(1) = -R log R = 0` so `S` is singular.
+      - For `R > 1`, `<V(1), 1> < 0` so `S` becomes indefinite.
+      - For `diam(Omega) < 1` (e.g. `max_half_extent = 0.35` -> `diam <= 0.98995 < 1`),
+        `-log ||x - y|| > 0` everywhere on `Omega x Omega`, guaranteeing strict positive
+        definiteness and superior conditioning of the SLP operator `S`.
+    """
+    if not (0.0 < max_half_extent < 1.0 / (2.0 * math.sqrt(2.0))):
+        raise ValueError(
+            f"max_half_extent must lie in (0, {1.0 / (2.0 * math.sqrt(2.0)):.6f}) to guarantee diam < 1; "
+            f"got {max_half_extent}"
+        )
+
+    if _is_torch_tensor(a):
+        a64 = a.to(torch.float64)
+        b64 = b.to(torch.float64)
+        pts = torch.cat([a64, b64], dim=0)
+        p_min = pts.min(dim=0).values
+        p_max = pts.max(dim=0).values
+        span = p_max - p_min
+        diam_before = float(torch.linalg.norm(span).item())
+        center = 0.5 * (p_min + p_max)
+        half_max = float(0.5 * span.max().item())
+        scale = (max_half_extent / half_max) if half_max > 1e-12 else 1.0
+        a_norm = (a64 - center.unsqueeze(0)) * scale
+        b_norm = (b64 - center.unsqueeze(0)) * scale
+        pts_norm = torch.cat([a_norm, b_norm], dim=0)
+        diam_after = float(torch.linalg.norm(pts_norm.max(dim=0).values - pts_norm.min(dim=0).values).item())
+        return a_norm, b_norm, {
+            "center": center,
+            "scale": float(scale),
+            "diam_before": diam_before,
+            "diam_after": diam_after,
+        }
+
+    a64 = np.asarray(a, dtype=np.float64)
+    b64 = np.asarray(b, dtype=np.float64)
+    pts = np.concatenate([a64, b64], axis=0)
+    p_min = pts.min(axis=0)
+    p_max = pts.max(axis=0)
+    span = p_max - p_min
+    diam_before = float(np.linalg.norm(span))
+    center = 0.5 * (p_min + p_max)
+    half_max = float(0.5 * np.max(span))
+    scale = (max_half_extent / half_max) if half_max > 1e-12 else 1.0
+    a_norm = (a64 - center[None, :]) * scale
+    b_norm = (b64 - center[None, :]) * scale
+    pts_norm = np.concatenate([a_norm, b_norm], axis=0)
+    diam_after = float(np.linalg.norm(pts_norm.max(axis=0) - pts_norm.min(axis=0)))
+    return a_norm, b_norm, {
+        "center": center,
+        "scale": float(scale),
+        "diam_before": diam_before,
+        "diam_after": diam_after,
+    }
+
+
+def assemble_bie_collocation_matrices(
+    a: Union[np.ndarray, "torch.Tensor"],
+    b: Union[np.ndarray, "torch.Tensor"],
+    *,
+    coll_sigma: float = 1e-4,
+    normalize_domain: bool = True,
+    max_half_extent: float = 0.35,
+    chunk: int = 1024,
+) -> Tuple[Union[np.ndarray, "torch.Tensor"], Union[np.ndarray, "torch.Tensor"], Union[np.ndarray, "torch.Tensor"], Dict[str, Any]]:
+    """
+    Assemble exact float64 collocation matrices `(S_mat, K_mat, L_vec, meta)` for the 2D Laplace
+    Single-Layer Potential `S` and Double-Layer Potential `K` on piecewise-linear segments `[a_m, b_m]`.
+
+    When `normalize_domain=True` (default), applies `normalize_bie_domain` into
+    `[-max_half_extent, max_half_extent]^2` (`diam < 1`) prior to assembly, eliminating the 2D
+    unit-circle capacity singularity (`S * 1 = 0` at `R = 1`) and ensuring strict positive
+    definiteness of the symmetric SLP bilinear form `diag(L) @ S`.
+    """
+    use_torch = _is_torch_tensor(a)
+    if normalize_domain:
+        a64, b64, norm_meta = normalize_bie_domain(a, b, max_half_extent=max_half_extent)
+        scale = float(norm_meta["scale"])
+        coll_sig_eff = coll_sigma * scale
+    else:
+        if use_torch:
+            a64 = a.to(torch.float64)
+            b64 = b.to(torch.float64)
+            pts = torch.cat([a64, b64], dim=0)
+            diam = float(torch.linalg.norm(pts.max(dim=0).values - pts.min(dim=0).values).item())
+            center = torch.zeros(2, device=a64.device, dtype=torch.float64)
+        else:
+            a64 = np.asarray(a, dtype=np.float64)
+            b64 = np.asarray(b, dtype=np.float64)
+            pts = np.concatenate([a64, b64], axis=0)
+            diam = float(np.linalg.norm(pts.max(axis=0) - pts.min(axis=0)))
+            center = np.zeros(2, dtype=np.float64)
+        scale = 1.0
+        coll_sig_eff = coll_sigma
+        norm_meta = {"center": center, "scale": 1.0, "diam_before": diam, "diam_after": diam}
+
+    M = a64.shape[0]
+    sig_sq = coll_sig_eff * coll_sig_eff
+
+    if use_torch:
+        device = a64.device
+        v = b64 - a64
+        L_sq = (v * v).sum(dim=-1)
+        L = torch.sqrt(L_sq + 1e-24)
+        mid = 0.5 * (a64 + b64)
+        tau = v / L.unsqueeze(-1)
+        nrm = torch.stack([-tau[:, 1], tau[:, 0]], dim=-1)
+        L_row = L.unsqueeze(0)
+        qL_sq = 0.25 * L_sq.unsqueeze(0)
+
+        S_mat = torch.empty((M, M), device=device, dtype=torch.float64)
+        K_mat = torch.empty((M, M), device=device, dtype=torch.float64)
+        for start in range(0, M, chunk):
+            end = min(M, start + chunk)
+            q = mid[start:end]
+            dx = q[:, 0:1] - a64[:, 0].unsqueeze(0)
+            dy = q[:, 1:2] - a64[:, 1].unsqueeze(0)
+            x_par = dx * tau[:, 0].unsqueeze(0) + dy * tau[:, 1].unsqueeze(0)
+            y_perp = dx * nrm[:, 0].unsqueeze(0) + dy * nrm[:, 1].unsqueeze(0)
+            h_sq = y_perp * y_perp + sig_sq
+            h = torch.sqrt(h_sq)
+
+            u_m = 0.5 * L_row - x_par
+            A = torch.atan2(L_row * h, u_m * u_m - qL_sq + h_sq)
+            K_blk = (y_perp / h) * A * INV_TWO_PI
+
+            u0_c = -x_par
+            u1_c = L_row - x_par
+            r1_sq = u1_c * u1_c + h_sq
+            r0_sq = u0_c * u0_c + h_sq
+            integ = u1_c * torch.log(r1_sq) - u0_c * torch.log(r0_sq) - 2.0 * L_row + 2.0 * h * A
+            S_blk = (-INV_FOUR_PI) * integ
+
+            idx_local = torch.arange(end - start, device=device)
+            idx_global = idx_local + start
+            K_blk[idx_local, idx_global] = 0.0
+            L_self = L[idx_global].clamp(min=1e-10)
+            S_blk[idx_local, idx_global] = (-L_self / (2.0 * math.pi)) * (torch.log(0.5 * L_self) - 1.0)
+
+            K_mat[start:end] = K_blk
+            S_mat[start:end] = S_blk
+
+        return S_mat, K_mat, L, norm_meta
+
+    # Pure NumPy float64 path (exact same formula, zero torch dependency!)
+    v = b64 - a64
+    L_sq = np.sum(v * v, axis=-1)
+    L = np.sqrt(L_sq + 1e-24)
+    mid = 0.5 * (a64 + b64)
+    tau = v / L[:, None]
+    nrm = np.stack([-tau[:, 1], tau[:, 0]], axis=-1)
+    L_row = L[None, :]
+    qL_sq = 0.25 * L_sq[None, :]
+
+    S_mat = np.empty((M, M), dtype=np.float64)
+    K_mat = np.empty((M, M), dtype=np.float64)
+    for start in range(0, M, chunk):
+        end = min(M, start + chunk)
+        q = mid[start:end]
+        dx = q[:, 0:1] - a64[None, :, 0]
+        dy = q[:, 1:2] - a64[None, :, 1]
+        x_par = dx * tau[None, :, 0] + dy * tau[None, :, 1]
+        y_perp = dx * nrm[None, :, 0] + dy * nrm[None, :, 1]
+        h_sq = y_perp * y_perp + sig_sq
+        h = np.sqrt(h_sq)
+
+        u_m = 0.5 * L_row - x_par
+        A = np.arctan2(L_row * h, u_m * u_m - qL_sq + h_sq)
+        K_blk = (y_perp / h) * A * INV_TWO_PI
+
+        u0_c = -x_par
+        u1_c = L_row - x_par
+        r1_sq = u1_c * u1_c + h_sq
+        r0_sq = u0_c * u0_c + h_sq
+        integ = u1_c * np.log(r1_sq) - u0_c * np.log(r0_sq) - 2.0 * L_row + 2.0 * h * A
+        S_blk = (-INV_FOUR_PI) * integ
+
+        idx_local = np.arange(end - start)
+        idx_global = idx_local + start
+        K_blk[idx_local, idx_global] = 0.0
+        L_self = np.maximum(L[idx_global], 1e-10)
+        S_blk[idx_local, idx_global] = (-L_self / (2.0 * math.pi)) * (np.log(0.5 * L_self) - 1.0)
+
+        K_mat[start:end] = K_blk
+        S_mat[start:end] = S_blk
+
+    return S_mat, K_mat, L, norm_meta
 
 
 @dataclass
@@ -373,100 +590,141 @@ class FredholmBIEField:
         self.num_curves = num_curves
         self.num_knots = num_knots
 
-        self.sigma_density: Optional[torch.Tensor] = None  # (M, 3)
-        self.u0: Optional[torch.Tensor] = None             # (3,)
+        self.sigma_density: Optional[Union[np.ndarray, "torch.Tensor"]] = None  # (M, 3)
+        self.u0: Optional[Union[np.ndarray, "torch.Tensor"]] = None             # (3,)
+        self._norm_center: Optional[Union[np.ndarray, "torch.Tensor"]] = None
+        self._norm_scale: float = 1.0
+        self._sigma_norm: Optional[Union[np.ndarray, "torch.Tensor"]] = None
         self.bie_solve_ms: float = 0.0
         self.boundary_err: float = 0.0
 
-    @torch.no_grad()
-    def solve_exact_bie(self, ridge: float = 2e-3, coll_sigma: float = 1e-4) -> Dict[str, float]:
-        """Solve the exact 1D Fredholm saddle-point BIE in float64 on GPU (~5–15 ms!)."""
+    def solve_exact_bie(
+        self,
+        ridge: float = 2e-3,
+        coll_sigma: float = 1e-4,
+        normalize_domain: bool = True,
+        max_half_extent: float = 0.35,
+    ) -> Dict[str, float]:
+        """
+        Solve the exact 1D Fredholm saddle-point BIE in float64 (GPU/CPU PyTorch or pure NumPy).
+
+        When `normalize_domain=True` (default), normalizes `(a, b)` into
+        `[-max_half_extent, max_half_extent]^2` (`diam(Omega_norm) < 1`) prior to assembling
+        the Single-Layer Potential matrix `S`, eliminating the 2D unit-circle capacity degeneracy
+        (`V(1) = -R log R = 0` at `R = 1`, `PaperLib/.../SingleLayerPotential.lean`) and ensuring
+        strict positive definiteness and improved conditioning of `S`.
+        """
         t0 = time.time()
-        device = self.a.device
-        a64 = self.a.to(torch.float64)
-        b64 = self.b.to(torch.float64)
-        cp64 = self.c_plus.to(torch.float64)
-        cm64 = self.c_minus.to(torch.float64)
+        use_torch = _is_torch_tensor(self.a)
 
-        M = a64.shape[0]
-        v = b64 - a64
-        L_sq = (v * v).sum(dim=-1)
-        L = torch.sqrt(L_sq + 1e-24)
-        mid = 0.5 * (a64 + b64)  # (M, 2) collocation nodes
+        if use_torch:
+            with torch.no_grad():
+                device = self.a.device
+                cp64 = self.c_plus.to(torch.float64)
+                cm64 = self.c_minus.to(torch.float64)
+                g = cp64 - cm64
+                c_bar = 0.5 * (cp64 + cm64)
 
-        g = cp64 - cm64                # (M, 3) exact Sokhotski–Plemelj jump
-        c_bar = 0.5 * (cp64 + cm64)    # (M, 3) exact two-sided mean
+                S_mat, K_mat, L, norm_meta = assemble_bie_collocation_matrices(
+                    self.a,
+                    self.b,
+                    coll_sigma=coll_sigma,
+                    normalize_domain=normalize_domain,
+                    max_half_extent=max_half_extent,
+                )
+                M = S_mat.shape[0]
+                Kg = K_mat @ g
 
-        # Evaluate off-diagonal K g at all M collocation midpoints in chunks
-        Kg = torch.zeros_like(c_bar)
-        S_mat = torch.empty((M, M), device=device, dtype=torch.float64)
+                # Build exact (M+1) x (M+1) saddle-point matrix enforcing zero-net-charge sum(L_m sigma_m) = 0
+                A_sys = torch.zeros((M + 1, M + 1), device=device, dtype=torch.float64)
+                A_sys[:M, :M] = S_mat
+                diag_idx = torch.arange(M, device=device)
+                A_sys[diag_idx, diag_idx] += ridge * L.clamp(min=1e-4)
+                A_sys[:M, M] = 1.0
+                A_sys[M, :M] = L
 
-        tau = v / L.unsqueeze(-1)
-        nrm = torch.stack([-tau[:, 1], tau[:, 0]], dim=-1)
-        L_row = L.unsqueeze(0)
-        qL_sq = 0.25 * L_sq.unsqueeze(0)
-        sig_sq = coll_sigma * coll_sigma
+                rhs = torch.zeros((M + 1, c_bar.shape[-1]), device=device, dtype=torch.float64)
+                rhs[:M] = c_bar - Kg
 
-        chunk = 1024
-        for start in range(0, M, chunk):
-            end = min(M, start + chunk)
-            q = mid[start:end]  # (P, 2)
-            dx = q[:, 0:1] - a64[:, 0].unsqueeze(0)
-            dy = q[:, 1:2] - a64[:, 1].unsqueeze(0)
-            x_par = dx * tau[:, 0].unsqueeze(0) + dy * tau[:, 1].unsqueeze(0)
-            y_perp = dx * nrm[:, 0].unsqueeze(0) + dy * nrm[:, 1].unsqueeze(0)
-            h_sq = y_perp * y_perp + sig_sq
-            h = torch.sqrt(h_sq)
+                sol = torch.linalg.solve(A_sys, rhs)
+                sig_norm = sol[:M]
+                u0 = sol[M]
 
-            u_m = 0.5 * L_row - x_par
-            A = torch.atan2(L_row * h, u_m * u_m - qL_sq + h_sq)
-            K_blk = (y_perp / h) * A * INV_TWO_PI  # (P, M)
+                rec_bar = u0.unsqueeze(0) + S_mat @ sig_norm + Kg
+                b_err = float((rec_bar - c_bar).abs().mean().item())
 
-            u0_c = -x_par
-            u1_c = L_row - x_par
-            r1_sq = u1_c * u1_c + h_sq
-            r0_sq = u0_c * u0_c + h_sq
-            integ = u1_c * torch.log(r1_sq) - u0_c * torch.log(r0_sq) - 2.0 * L_row + 2.0 * h * A
-            S_blk = (-INV_FOUR_PI) * integ  # (P, M)
+                scale = float(norm_meta["scale"])
+                self._norm_center = norm_meta["center"].to(self.a.dtype)
+                self._norm_scale = scale
+                self._sigma_norm = sig_norm.to(self.a.dtype)
+                # Under x_tilde = s(x - c) with zero net charge, sigma_orig = s * sigma_norm
+                self.sigma_density = (sig_norm * scale).to(self.a.dtype)
+                self.u0 = u0.to(self.a.dtype)
 
-            # Exact principal-value self-terms on the diagonal i = j:
-            # K_ii = 0 identically; S_ii = -(L_i / (2π)) * (ln(L_i / 2) - 1) exact closed form!
-            idx_local = torch.arange(end - start, device=device)
-            idx_global = idx_local + start
-            K_blk[idx_local, idx_global] = 0.0
-            L_self = L[idx_global].clamp(min=1e-10)
-            S_blk[idx_local, idx_global] = (-L_self / (2.0 * math.pi)) * (torch.log(0.5 * L_self) - 1.0)
+                # Conditioning & SPD diagnostics for the symmetrized SLP energy form diag(L) @ S
+                slp_sym = 0.5 * (L.unsqueeze(1) * S_mat + (L.unsqueeze(1) * S_mat).T)
+                eigs = torch.linalg.eigvalsh(slp_sym)
+                slp_min_eig = float(eigs[0].item())
+                slp_cond = float(torch.linalg.cond(S_mat).item())
+        else:
+            cp64 = np.asarray(self.c_plus, dtype=np.float64)
+            cm64 = np.asarray(self.c_minus, dtype=np.float64)
+            g = cp64 - cm64
+            c_bar = 0.5 * (cp64 + cm64)
 
-            Kg[start:end] = K_blk @ g
-            S_mat[start:end] = S_blk
+            S_mat, K_mat, L, norm_meta = assemble_bie_collocation_matrices(
+                self.a,
+                self.b,
+                coll_sigma=coll_sigma,
+                normalize_domain=normalize_domain,
+                max_half_extent=max_half_extent,
+            )
+            M = S_mat.shape[0]
+            Kg = K_mat @ g
 
-        # Build exact (M+1) x (M+1) saddle-point matrix enforcing zero-net-charge ∑ L_m σ_m = 0!
-        # Scale Tikhonov ridge proportionally to segment length L_m for mesh-independent conditioning
-        A_sys = torch.zeros((M + 1, M + 1), device=device, dtype=torch.float64)
-        A_sys[:M, :M] = S_mat
-        diag_idx = torch.arange(M, device=device)
-        A_sys[diag_idx, diag_idx] += ridge * L.clamp(min=1e-4)
-        A_sys[:M, M] = 1.0
-        A_sys[M, :M] = L
+            A_sys = np.zeros((M + 1, M + 1), dtype=np.float64)
+            A_sys[:M, :M] = S_mat
+            diag_idx = np.arange(M)
+            A_sys[diag_idx, diag_idx] += ridge * np.maximum(L, 1e-4)
+            A_sys[:M, M] = 1.0
+            A_sys[M, :M] = L
 
-        rhs = torch.zeros((M + 1, 3), device=device, dtype=torch.float64)
-        rhs[:M] = c_bar - Kg
+            rhs = np.zeros((M + 1, c_bar.shape[-1]), dtype=np.float64)
+            rhs[:M] = c_bar - Kg
 
-        sol = torch.linalg.solve(A_sys, rhs)
-        sig = sol[:M]
-        u0 = sol[M]
+            sol = np.linalg.solve(A_sys, rhs)
+            sig_norm = sol[:M]
+            u0 = sol[M]
 
-        # Measure exact boundary satisfaction error ||(u0 + S σ + K g) - c_bar||_∞
-        rec_bar = u0.unsqueeze(0) + S_mat @ sig + Kg
-        b_err = float((rec_bar - c_bar).abs().mean().item())
+            rec_bar = u0[None, :] + S_mat @ sig_norm + Kg
+            b_err = float(np.mean(np.abs(rec_bar - c_bar)))
 
-        self.sigma_density = sig.to(self.a.dtype)
-        self.u0 = u0.to(self.a.dtype)
+            scale = float(norm_meta["scale"])
+            self._norm_center = np.asarray(norm_meta["center"], dtype=np.asarray(self.a).dtype)
+            self._norm_scale = scale
+            self._sigma_norm = sig_norm.astype(np.asarray(self.a).dtype)
+            self.sigma_density = (sig_norm * scale).astype(np.asarray(self.a).dtype)
+            self.u0 = u0.astype(np.asarray(self.a).dtype)
+
+            slp_sym = 0.5 * (L[:, None] * S_mat + (L[:, None] * S_mat).T)
+            eigs = np.linalg.eigvalsh(slp_sym)
+            slp_min_eig = float(eigs[0])
+            slp_cond = float(np.linalg.cond(S_mat))
+
         self.bie_solve_ms = (time.time() - t0) * 1000.0
         self.boundary_err = b_err
-        return {"M": M, "solve_ms": round(self.bie_solve_ms, 2), "mean_boundary_err": round(b_err, 6)}
+        return {
+            "M": M,
+            "solve_ms": round(self.bie_solve_ms, 2),
+            "mean_boundary_err": round(b_err, 6),
+            "diam_before": round(float(norm_meta["diam_before"]), 6),
+            "diam_after": round(float(norm_meta["diam_after"]), 6),
+            "norm_scale": round(float(norm_meta["scale"]), 6),
+            "slp_min_eig": slp_min_eig,
+            "slp_cond": slp_cond,
+            "slp_is_spd": bool(slp_min_eig > 0.0),
+        }
 
-    @torch.no_grad()
     def render_image(
         self,
         height: int,
@@ -477,33 +735,49 @@ class FredholmBIEField:
         y_range: Tuple[float, float] = (-1.0, 1.0),
         include_ink: bool = True,
         ink_alpha: float = 0.82,
-    ) -> torch.Tensor:
+    ) -> "torch.Tensor":
         """Render exact harmonic BIE field + optional zero-bead ink layer at ANY resolution / infinite zoom!"""
+        if torch is None:
+            raise RuntimeError("render_image requires PyTorch (eval_dlp_segments / eval_slp_segments).")
         assert self.sigma_density is not None and self.u0 is not None
-        device = self.a.device
-        dtype = self.a.dtype
-        ys = torch.linspace(y_range[0], y_range[1], height, device=device, dtype=dtype)
-        xs = torch.linspace(x_range[0], x_range[1], width, device=device, dtype=dtype)
-        gy, gx = torch.meshgrid(ys, xs, indexing="ij")
-        query = torch.stack([gx.reshape(-1), gy.reshape(-1)], dim=-1)
+        with torch.no_grad():
+            device = self.a.device
+            dtype = self.a.dtype
+            ys = torch.linspace(y_range[0], y_range[1], height, device=device, dtype=dtype)
+            xs = torch.linspace(x_range[0], x_range[1], width, device=device, dtype=dtype)
+            gy, gx = torch.meshgrid(ys, xs, indexing="ij")
+            query = torch.stack([gx.reshape(-1), gy.reshape(-1)], dim=-1)
 
-        g_a = self.g_a
-        g_b = self.g_b
-        outs = []
-        for start in range(0, query.shape[0], chunk_size):
-            q = query[start : start + chunk_size]
-            u = self.u0.unsqueeze(0).expand(q.shape[0], -1)
-            u = u + eval_dlp_segments(q, self.a, self.b, g_a, g_b, render_sigma)
-            u = u + eval_slp_segments(q, self.a, self.b, self.sigma_density, render_sigma, zero_net_charge=False)
-            if include_ink and self.ink_a is not None and self.ink_a.shape[0] > 0:
-                alpha_vec = torch.full((self.ink_a.shape[0],), ink_alpha, device=device, dtype=dtype)
-                ic, ia = eval_ink_strokes_batched(
-                    q, self.ink_a, self.ink_b, self.ink_col, self.ink_col,
-                    self.ink_w, self.ink_w, alpha_vec, sigma=max(render_sigma, 0.0008), segs_per_curve=1
-                )
-                u = (1.0 - ia) * u + ia * ic
-            outs.append(u)
-        return torch.cat(outs, dim=0).reshape(height, width, 3)
+            use_norm = self._norm_center is not None and self._sigma_norm is not None and self._norm_scale != 1.0
+            if use_norm:
+                a_eval = (self.a - self._norm_center.unsqueeze(0)) * self._norm_scale
+                b_eval = (self.b - self._norm_center.unsqueeze(0)) * self._norm_scale
+                sig_eval = self._sigma_norm
+                rsig_eval = render_sigma * self._norm_scale
+            else:
+                a_eval = self.a
+                b_eval = self.b
+                sig_eval = self.sigma_density
+                rsig_eval = render_sigma
+
+            g_a = self.g_a
+            g_b = self.g_b
+            outs = []
+            for start in range(0, query.shape[0], chunk_size):
+                q = query[start : start + chunk_size]
+                q_eval = (q - self._norm_center.unsqueeze(0)) * self._norm_scale if use_norm else q
+                u = self.u0.unsqueeze(0).expand(q.shape[0], -1)
+                u = u + eval_dlp_segments(q_eval, a_eval, b_eval, g_a, g_b, rsig_eval)
+                u = u + eval_slp_segments(q_eval, a_eval, b_eval, sig_eval, rsig_eval, zero_net_charge=False)
+                if include_ink and self.ink_a is not None and self.ink_a.shape[0] > 0:
+                    alpha_vec = torch.full((self.ink_a.shape[0],), ink_alpha, device=device, dtype=dtype)
+                    ic, ia = eval_ink_strokes_batched(
+                        q, self.ink_a, self.ink_b, self.ink_col, self.ink_col,
+                        self.ink_w, self.ink_w, alpha_vec, sigma=max(render_sigma, 0.0008), segs_per_curve=1
+                    )
+                    u = (1.0 - ia) * u + ia * ic
+                outs.append(u)
+            return torch.cat(outs, dim=0).reshape(height, width, 3)
 
     def payload_summary(self) -> dict:
         """
@@ -718,6 +992,8 @@ def build_cpvf_v4_from_image(
             L_vec = torch.sqrt(((field.b - field.a) ** 2).sum(dim=-1) + 1e-12)
             mean_s = (sig_param * L_vec.unsqueeze(-1)).sum(dim=0, keepdim=True) / (L_vec.sum() + 1e-12)
             field.sigma_density = (sig_param - mean_s).detach()
+            field._sigma_norm = None
+            field._norm_scale = 1.0
             field.u0 = u0_param.detach()
             field.g_a = ga_param.detach()
             field.g_b = gb_param.detach()

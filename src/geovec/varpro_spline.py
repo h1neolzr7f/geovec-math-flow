@@ -24,71 +24,423 @@ Implements four deep mathematical upgrades over CPVF-v2 (all formally verified i
 from __future__ import annotations
 
 import math
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, Union
 
-import torch
-import torch.nn as nn
-import torch.nn.functional as F
+import numpy as np
 
-from .cauchy_potential import INV_FOUR_PI, INV_TWO_PI, eval_dlp_segments, eval_slp_segments
+try:
+    import torch
+    import torch.nn as nn
+    import torch.nn.functional as F
+    from .cauchy_potential import INV_FOUR_PI, INV_TWO_PI, eval_dlp_segments, eval_slp_segments
+    from .pullback_optim import compute_psnr, compute_ssim, image_grad_loss
+    from .unified_strata import eval_ink_strokes_batched
+    _BaseModule = nn.Module
+    _no_grad = torch.no_grad
+except ImportError:  # pragma: no cover - CPU/NumPy-only environments
+    torch = None  # type: ignore[assignment]
+    nn = None  # type: ignore[assignment]
+    F = None  # type: ignore[assignment]
+    INV_TWO_PI = 1.0 / (2.0 * math.pi)
+    INV_FOUR_PI = 1.0 / (4.0 * math.pi)
+    eval_dlp_segments = None  # type: ignore[assignment]
+    eval_slp_segments = None  # type: ignore[assignment]
+    compute_psnr = None  # type: ignore[assignment]
+    compute_ssim = None  # type: ignore[assignment]
+    image_grad_loss = None  # type: ignore[assignment]
+    eval_ink_strokes_batched = None  # type: ignore[assignment]
+    _BaseModule = object  # type: ignore[misc,assignment]
+
+    def _no_grad():  # type: ignore[misc]
+        def _dec(fn):
+            return fn
+        return _dec
+
 from .curvature_flow import spawn_curve_from_residual_image
-from .pullback_optim import compute_psnr, compute_ssim, image_grad_loss
-from .unified_strata import eval_ink_strokes_batched
 
 
-def _catmull_rom_matrix(subdiv: int, device: torch.device, dtype: torch.dtype) -> torch.Tensor:
+def _is_torch_tensor(x: Any) -> bool:
+    return torch is not None and isinstance(x, torch.Tensor)
+
+
+# =============================================================================
+# Formally Verified Exact Catmull-Rom <-> Cubic Bezier Conversion (arXiv:2011.08232)
+# Verified in PaperLib/NumericalAnalysis/Approximation/CatmullRomSpline/{Basic,BezierConversion}.lean
+# Fixes ALL 5 source paper bugs:
+#   1. Entry (2, 2) of conversion matrix A(tau) is 1 (= 6/6), NOT 0 (Eq. 12 typo).
+#   2. Tension tau is in the NUMERATOR (tau/6), NOT denominator (1/(6*tau)) (Eqs. 14-15 typo).
+#   3. Straight-line segments occur at tau = 0 (NOT tau = 1), and tangent length grows linearly
+#      with tau >= 0 (Section 3 prose confusion with cardinal tension c = 1 - tau).
+#   4. Exact arithmetic on Section 5.1.2 linear test P' = (1, 2, 3, 4) -> P = (2, 7/3, 8/3, 3),
+#      evaluating to 2 + t (e.g. 2.45 at t=0.45, 2.32 at t=0.32).
+#   5. Exact inverse formula P'_0 = P_3 + (6/tau)*(P_0 - P_1) (fixing Section 5.2 Fig. 3(b) x=132.010).
+# =============================================================================
+
+
+def cubic_bezier_matrix() -> np.ndarray:
+    """Exact 4x4 cubic Bezier monomial power-basis matrix `M_Bez` for `[1, t, t^2, t^3]` (`det = 9`)."""
+    return np.array(
+        [
+            [1.0, 0.0, 0.0, 0.0],
+            [-3.0, 3.0, 0.0, 0.0],
+            [3.0, -6.0, 3.0, 0.0],
+            [-1.0, 3.0, -3.0, 1.0],
+        ],
+        dtype=np.float64,
+    )
+
+
+def cubic_bezier_inv_matrix() -> np.ndarray:
+    """Exact inverse `M_Bez^{-1}` of `cubic_bezier_matrix()` (`cubicBezierInvMatrix`)."""
+    return np.array(
+        [
+            [1.0, 0.0, 0.0, 0.0],
+            [1.0, 1.0 / 3.0, 0.0, 0.0],
+            [1.0, 2.0 / 3.0, 1.0 / 3.0, 0.0],
+            [1.0, 1.0, 1.0, 1.0],
+        ],
+        dtype=np.float64,
+    )
+
+
+def catmull_rom_characteristic_matrix(tau: float = 1.0) -> np.ndarray:
     """
-    Precompute exact uniform Catmull–Rom cubic spline basis weights (subdiv, 4) for t ∈ [0, 1).
+    Exact 4x4 tension-parameterized Catmull-Rom characteristic matrix `M'(tau)` for `[1, t, t^2, t^3]`:
+      - `tau = 1.0`: standard uniform Catmull-Rom spline with half-chord tangents `0.5*(P'_{i+1}-P'_{i-1})`.
+      - `tau = 0.0`: straight-line Hermite segment between `P'_1` and `P'_2` (zero endpoint tangents).
+    """
+    t = float(tau)
+    return 0.5 * np.array(
+        [
+            [0.0, 2.0, 0.0, 0.0],
+            [-t, 0.0, t, 0.0],
+            [2.0 * t, t - 6.0, -2.0 * (t - 3.0), -t],
+            [-t, 4.0 - t, t - 4.0, t],
+        ],
+        dtype=np.float64,
+    )
+
+
+def catmull_rom_to_bezier_matrix(tau: float = 1.0) -> np.ndarray:
+    """
+    Repaired exact conversion matrix `A(tau) = M_Bez^{-1} M'(tau)` (`det = tau^2 / 36`):
+        (1/6) * [[0, 6, 0, 0], [-tau, 6, tau, 0], [0, tau, 6, -tau], [0, 0, 6, 0]]
+    Fixes arXiv:2011.08232 Eq. (12) entry `(2, 2)` (6 instead of 0) and Eqs. (14)-(15) (`tau/6` numerator).
+    """
+    t = float(tau)
+    return (1.0 / 6.0) * np.array(
+        [
+            [0.0, 6.0, 0.0, 0.0],
+            [-t, 6.0, t, 0.0],
+            [0.0, t, 6.0, -t],
+            [0.0, 0.0, 6.0, 0.0],
+        ],
+        dtype=np.float64,
+    )
+
+
+def bezier_to_catmull_rom_matrix(tau: float = 1.0) -> np.ndarray:
+    """
+    Exact inverse conversion matrix `A(tau)^{-1}` from cubic Bezier to tension-`tau` Catmull-Rom
+    control points for any `tau != 0` (`bezierToCatmullRomMatrix`).
+    """
+    t = float(tau)
+    if abs(t) < 1e-15:
+        raise ValueError("Bezier-to-Catmull-Rom inverse requires nonzero tension tau != 0.")
+    s = 6.0 / t
+    return np.array(
+        [
+            [s, -s, 0.0, 1.0],
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+            [1.0, 0.0, -s, s],
+        ],
+        dtype=np.float64,
+    )
+
+
+def eval_cubic_bezier_segment(
+    ctrl: Union[np.ndarray, "torch.Tensor"],
+    t: Union[float, np.ndarray, "torch.Tensor"],
+) -> Union[np.ndarray, "torch.Tensor"]:
+    """
+    Evaluate cubic Bezier curve(s) with control points `ctrl` of shape `(..., 4, D)` at `t`
+    (scalar or 1D array of shape `(S,)`), returning `(..., D)` or `(..., S, D)`.
+    """
+    if _is_torch_tensor(ctrl):
+        t_arr = torch.as_tensor(t, device=ctrl.device, dtype=ctrl.dtype)
+        scalar = t_arr.ndim == 0
+        ts = t_arr.reshape(1) if scalar else t_arr
+        om = 1.0 - ts
+        w = torch.stack([om ** 3, 3.0 * ts * om * om, 3.0 * ts * ts * om, ts ** 3], dim=-1)  # (S, 4)
+        out = torch.einsum("sk,...kd->...sd", w, ctrl)
+        return out[..., 0, :] if scalar else out
+
+    c = np.asarray(ctrl, dtype=np.float64)
+    t_arr = np.asarray(t, dtype=np.float64)
+    scalar = t_arr.ndim == 0
+    ts = t_arr.reshape(1) if scalar else t_arr
+    om = 1.0 - ts
+    w = np.stack([om ** 3, 3.0 * ts * om * om, 3.0 * ts * ts * om, ts ** 3], axis=-1)  # (S, 4)
+    out = np.einsum("sk,...kd->...sd", w, c)
+    return out[..., 0, :] if scalar else out
+
+
+def eval_catmull_rom_segment(
+    ctrl: Union[np.ndarray, "torch.Tensor"],
+    t: Union[float, np.ndarray, "torch.Tensor"],
+    tau: float = 1.0,
+) -> Union[np.ndarray, "torch.Tensor"]:
+    """
+    Evaluate tension-`tau` Catmull-Rom segment(s) with 4 control points `ctrl (..., 4, D)` at `t`.
+    """
+    M = catmull_rom_characteristic_matrix(tau)
+    if _is_torch_tensor(ctrl):
+        t_arr = torch.as_tensor(t, device=ctrl.device, dtype=ctrl.dtype)
+        scalar = t_arr.ndim == 0
+        ts = t_arr.reshape(1) if scalar else t_arr
+        pow_t = torch.stack([torch.ones_like(ts), ts, ts * ts, ts * ts * ts], dim=-1)  # (S, 4)
+        M_t = torch.as_tensor(M, device=ctrl.device, dtype=ctrl.dtype)
+        w = pow_t @ M_t  # (S, 4)
+        out = torch.einsum("sk,...kd->...sd", w, ctrl)
+        return out[..., 0, :] if scalar else out
+
+    c = np.asarray(ctrl, dtype=np.float64)
+    t_arr = np.asarray(t, dtype=np.float64)
+    scalar = t_arr.ndim == 0
+    ts = t_arr.reshape(1) if scalar else t_arr
+    pow_t = np.stack([np.ones_like(ts), ts, ts * ts, ts * ts * ts], axis=-1)  # (S, 4)
+    w = pow_t @ M
+    out = np.einsum("sk,...kd->...sd", w, c)
+    return out[..., 0, :] if scalar else out
+
+
+def catmull_rom_to_bezier_points(
+    ctrl: Union[np.ndarray, "torch.Tensor"],
+    tau: float = 1.0,
+) -> Union[np.ndarray, "torch.Tensor"]:
+    """
+    Lossless repaired Catmull-Rom -> Cubic Bezier control-point conversion (`arXiv:2011.08232`):
+        P_0 = P'_1
+        P_1 = P'_1 + (tau / 6) * (P'_2 - P'_0)
+        P_2 = P'_2 - (tau / 6) * (P'_3 - P'_1)
+        P_3 = P'_2
+    Works for arbitrary batch shapes `(..., 4, D)` and supports both `torch.Tensor` and `np.ndarray`.
+    """
+    A = catmull_rom_to_bezier_matrix(tau)
+    if _is_torch_tensor(ctrl):
+        A_t = torch.as_tensor(A, device=ctrl.device, dtype=ctrl.dtype)
+        return torch.einsum("ij,...jd->...id", A_t, ctrl)
+    c = np.asarray(ctrl, dtype=np.float64)
+    return np.einsum("ij,...jd->...id", A, c)
+
+
+def bezier_to_catmull_rom_points(
+    ctrl: Union[np.ndarray, "torch.Tensor"],
+    tau: float = 1.0,
+) -> Union[np.ndarray, "torch.Tensor"]:
+    """
+    Lossless exact inverse Cubic Bezier -> tension-`tau` Catmull-Rom control-point conversion (`tau != 0`):
+        P'_0 = P_3 + (6 / tau) * (P_0 - P_1)
+        P'_1 = P_0
+        P'_2 = P_3
+        P'_3 = P_0 + (6 / tau) * (P_3 - P_2)
+    Round-trip satisfies `bezier_to_catmull_rom_points(catmull_rom_to_bezier_points(P', tau), tau) == P'`
+    to machine precision (`< 1e-12`).
+    """
+    A_inv = bezier_to_catmull_rom_matrix(tau)
+    if _is_torch_tensor(ctrl):
+        A_t = torch.as_tensor(A_inv, device=ctrl.device, dtype=ctrl.dtype)
+        return torch.einsum("ij,...jd->...id", A_t, ctrl)
+    c = np.asarray(ctrl, dtype=np.float64)
+    return np.einsum("ij,...jd->...id", A_inv, c)
+
+
+def catmull_rom_chain_to_bezier(
+    knots: Union[np.ndarray, "torch.Tensor"],
+    tau: float = 1.0,
+    closed: bool = False,
+) -> Union[np.ndarray, "torch.Tensor"]:
+    """
+    Convert a Catmull-Rom spline knot chain `(..., V, D)` into exact piecewise Cubic Bezier
+    segments `(..., N_seg, 4, D)` (`N_seg = V` if `closed`, else `V - 1`) with guaranteed `C^1`
+    continuity across every join (using the exact same phantom endpoint reflection as
+    `subdivide_catmull_rom`).
+    """
+    if _is_torch_tensor(knots):
+        if closed:
+            p0 = torch.roll(knots, shifts=1, dims=-2)
+            p1 = knots
+            p2 = torch.roll(knots, shifts=-1, dims=-2)
+            p3 = torch.roll(knots, shifts=-2, dims=-2)
+            quads = torch.stack([p0, p1, p2, p3], dim=-2)  # (..., V, 4, D)
+        else:
+            p_start = 2.0 * knots[..., 0:1, :] - knots[..., 1:2, :]
+            p_end = 2.0 * knots[..., -1:, :] - knots[..., -2:-1, :]
+            padded = torch.cat([p_start, knots, p_end], dim=-2)
+            quads = torch.stack(
+                [padded[..., :-3, :], padded[..., 1:-2, :], padded[..., 2:-1, :], padded[..., 3:, :]],
+                dim=-2,
+            )
+        return catmull_rom_to_bezier_points(quads, tau=tau)
+
+    k = np.asarray(knots, dtype=np.float64)
+    if closed:
+        p0 = np.roll(k, shift=1, axis=-2)
+        p1 = k
+        p2 = np.roll(k, shift=-1, axis=-2)
+        p3 = np.roll(k, shift=-2, axis=-2)
+        quads = np.stack([p0, p1, p2, p3], axis=-2)
+    else:
+        p_start = 2.0 * k[..., 0:1, :] - k[..., 1:2, :]
+        p_end = 2.0 * k[..., -1:, :] - k[..., -2:-1, :]
+        padded = np.concatenate([p_start, k, p_end], axis=-2)
+        quads = np.stack(
+            [padded[..., :-3, :], padded[..., 1:-2, :], padded[..., 2:-1, :], padded[..., 3:, :]],
+            axis=-2,
+        )
+    return catmull_rom_to_bezier_points(quads, tau=tau)
+
+
+def verify_bezier_chain_c1_continuity(
+    bezier_segs: Union[np.ndarray, "torch.Tensor"],
+    closed: bool = False,
+) -> Tuple[float, float]:
+    """
+    Verify exact `C^0` position & `C^1` tangent continuity across adjacent cubic Bezier segments
+    `(N_seg, 4, D)`:
+      - Position join: `P^{(i)}_3 == P^{(i+1)}_0`
+      - Tangent join:  `3 * (P^{(i)}_3 - P^{(i)}_2) == 3 * (P^{(i+1)}_1 - P^{(i+1)}_0)`
+    Returns `(max_pos_gap, max_tangent_gap)`.
+    """
+    segs = bezier_segs.detach().cpu().numpy().astype(np.float64) if _is_torch_tensor(bezier_segs) else np.asarray(bezier_segs, dtype=np.float64)
+    if segs.shape[-3] < 2 and not closed:
+        return 0.0, 0.0
+    if closed:
+        nxt = np.roll(segs, shift=-1, axis=-3)
+        cur = segs
+    else:
+        cur = segs[..., :-1, :, :]
+        nxt = segs[..., 1:, :, :]
+    pos_gap = np.linalg.norm(cur[..., 3, :] - nxt[..., 0, :], axis=-1)
+    tan_out = 3.0 * (cur[..., 3, :] - cur[..., 2, :])
+    tan_in = 3.0 * (nxt[..., 1, :] - nxt[..., 0, :])
+    tan_gap = np.linalg.norm(tan_out - tan_in, axis=-1)
+    return float(np.max(pos_gap)), float(np.max(tan_gap))
+
+
+def bezier_chain_to_svg_path(
+    bezier_segs: Union[np.ndarray, "torch.Tensor"],
+    closed: bool = False,
+    precision: int = 6,
+) -> str:
+    """
+    Format a single cubic Bezier segment chain `(N_seg, 4, 2)` as a native SVG path `d` attribute:
+        `M x0,y0 C c1x,c1y c2x,c2y x1,y1 ... [Z]`
+    """
+    segs = bezier_segs.detach().cpu().numpy().astype(np.float64) if _is_torch_tensor(bezier_segs) else np.asarray(bezier_segs, dtype=np.float64)
+    if segs.ndim != 3 or segs.shape[1:] != (4, 2):
+        raise ValueError(f"Expected single 2D bezier chain of shape (N_seg, 4, 2); got {segs.shape}")
+    fmt = f"{{:.{precision}f}}"
+    p0 = segs[0, 0]
+    parts = [f"M {fmt.format(p0[0])},{fmt.format(p0[1])}"]
+    for s in segs:
+        c1, c2, p3 = s[1], s[2], s[3]
+        parts.append(
+            f"C {fmt.format(c1[0])},{fmt.format(c1[1])} "
+            f"{fmt.format(c2[0])},{fmt.format(c2[1])} "
+            f"{fmt.format(p3[0])},{fmt.format(p3[1])}"
+        )
+    if closed:
+        parts.append("Z")
+    return " ".join(parts)
+
+
+def catmull_rom_chain_to_svg_path(
+    knots: Union[np.ndarray, "torch.Tensor"],
+    tau: float = 1.0,
+    closed: bool = False,
+    precision: int = 6,
+) -> str:
+    """Losslessly convert a 2D Catmull-Rom knot chain `(V, 2)` to an exact native SVG `<path d="..."/>` string."""
+    segs = catmull_rom_chain_to_bezier(knots, tau=tau, closed=closed)
+    return bezier_chain_to_svg_path(segs, closed=closed, precision=precision)
+
+
+def _catmull_rom_matrix(
+    subdiv: int,
+    device: "torch.device",
+    dtype: "torch.dtype",
+    tau: float = 1.0,
+) -> "torch.Tensor":
+    """
+    Precompute exact tension-`tau` uniform Catmull–Rom cubic spline basis weights (subdiv, 4) for t ∈ [0, 1).
     Evaluates C¹/C²-smooth cubic curves from 4 consecutive control knots (p_{i-1}, p_i, p_{i+1}, p_{i+2}).
     """
     ts = torch.linspace(0.0, 1.0, subdiv + 1, device=device, dtype=dtype)[:-1]  # (S,)
-    t2 = ts * ts
-    t3 = t2 * ts
-    w0 = 0.5 * (-ts + 2.0 * t2 - t3)
-    w1 = 0.5 * (2.0 - 5.0 * t2 + 3.0 * t3)
-    w2 = 0.5 * (ts + 4.0 * t2 - 3.0 * t3)
-    w3 = 0.5 * (-t2 + t3)
-    return torch.stack([w0, w1, w2, w3], dim=-1)  # (S, 4)
+    pow_t = torch.stack([torch.ones_like(ts), ts, ts * ts, ts * ts * ts], dim=-1)  # (S, 4)
+    M = torch.as_tensor(catmull_rom_characteristic_matrix(tau), device=device, dtype=dtype)
+    return pow_t @ M  # (S, 4)
 
 
 def subdivide_catmull_rom(
-    knots: torch.Tensor,
+    knots: Union[np.ndarray, "torch.Tensor"],
     subdiv: int = 4,
     closed: bool = False,
-) -> torch.Tensor:
+    tau: float = 1.0,
+) -> Union[np.ndarray, "torch.Tensor"]:
     """
     Analytically upsample (K, V, D) control knots into smooth cubic Catmull–Rom samples:
       - If closed=True:  (K, V * subdiv, D)
       - If closed=False: (K, (V - 1) * subdiv + 1, D)
     Zero extra trainable parameters; exact O(M^-4) smooth geometry!
+    Supports both `torch.Tensor` and `np.ndarray`.
     """
     if subdiv <= 1:
         return knots
-    K, V, D = knots.shape
-    W = _catmull_rom_matrix(subdiv, knots.device, knots.dtype)  # (S, 4)
+    if _is_torch_tensor(knots):
+        K, V, D = knots.shape
+        W = _catmull_rom_matrix(subdiv, knots.device, knots.dtype, tau=tau)  # (S, 4)
 
+        if closed:
+            p0 = torch.roll(knots, shifts=1, dims=1)
+            p1 = knots
+            p2 = torch.roll(knots, shifts=-1, dims=1)
+            p3 = torch.roll(knots, shifts=-2, dims=1)
+            quad = torch.stack([p0, p1, p2, p3], dim=2)
+            pts = torch.einsum("sd,kvdc->kvsc", W, quad)
+            return pts.reshape(K, V * subdiv, D)
+        else:
+            p_start = 2.0 * knots[:, 0:1, :] - knots[:, 1:2, :]
+            p_end = 2.0 * knots[:, -1:, :] - knots[:, -2:-1, :]
+            padded = torch.cat([p_start, knots, p_end], dim=1)  # (K, V+2, D)
+            p0 = padded[:, :-3, :]
+            p1 = padded[:, 1:-2, :]
+            p2 = padded[:, 2:-1, :]
+            p3 = padded[:, 3:, :]
+            quad = torch.stack([p0, p1, p2, p3], dim=2)  # (K, V-1, 4, D)
+            pts = torch.einsum("sd,kvdc->kvsc", W, quad).reshape(K, (V - 1) * subdiv, D)
+            return torch.cat([pts, knots[:, -1:, :]], dim=1)
+
+    k = np.asarray(knots, dtype=np.float64)
+    K, V, D = k.shape
+    ts = np.linspace(0.0, 1.0, subdiv + 1, dtype=np.float64)[:-1]
+    pow_t = np.stack([np.ones_like(ts), ts, ts * ts, ts * ts * ts], axis=-1)
+    W = pow_t @ catmull_rom_characteristic_matrix(tau)
     if closed:
-        p0 = torch.roll(knots, shifts=1, dims=1)
-        p1 = knots
-        p2 = torch.roll(knots, shifts=-1, dims=1)
-        p3 = torch.roll(knots, shifts=-2, dims=1)
-        # (K, V, 4, D)
-        quad = torch.stack([p0, p1, p2, p3], dim=2)
-        # (K, V, S, D)
-        pts = torch.einsum("sd,kvdc->kvsc", W, quad)
+        p0 = np.roll(k, shift=1, axis=1)
+        p1 = k
+        p2 = np.roll(k, shift=-1, axis=1)
+        p3 = np.roll(k, shift=-2, axis=1)
+        quad = np.stack([p0, p1, p2, p3], axis=2)
+        pts = np.einsum("sd,kvdc->kvsc", W, quad)
         return pts.reshape(K, V * subdiv, D)
-    else:
-        # Phantom reflected endpoints for natural C² open boundary tangents
-        p_start = 2.0 * knots[:, 0:1, :] - knots[:, 1:2, :]
-        p_end = 2.0 * knots[:, -1:, :] - knots[:, -2:-1, :]
-        padded = torch.cat([p_start, knots, p_end], dim=1)  # (K, V+2, D)
-        p0 = padded[:, :-3, :]
-        p1 = padded[:, 1:-2, :]
-        p2 = padded[:, 2:-1, :]
-        p3 = padded[:, 3:, :]
-        quad = torch.stack([p0, p1, p2, p3], dim=2)  # (K, V-1, 4, D)
-        pts = torch.einsum("sd,kvdc->kvsc", W, quad).reshape(K, (V - 1) * subdiv, D)
-        return torch.cat([pts, knots[:, -1:, :]], dim=1)
+    p_start = 2.0 * k[:, 0:1, :] - k[:, 1:2, :]
+    p_end = 2.0 * k[:, -1:, :] - k[:, -2:-1, :]
+    padded = np.concatenate([p_start, k, p_end], axis=1)
+    quad = np.stack([padded[:, :-3, :], padded[:, 1:-2, :], padded[:, 2:-1, :], padded[:, 3:, :]], axis=2)
+    pts = np.einsum("sd,kvdc->kvsc", W, quad).reshape(K, (V - 1) * subdiv, D)
+    return np.concatenate([pts, k[:, -1:, :]], axis=1)
 
 
 def compute_dlp_basis_matrix(
@@ -191,7 +543,7 @@ def compute_slp_basis_matrix(
     return w
 
 
-class VarProSplineCPVF(nn.Module):
+class VarProSplineCPVF(_BaseModule):
     """
     CPVF-v3: C² Cubic Catmull–Rom Splines + Screened Cauchy Kernel + Exact VarPro Global Color Solver.
 
@@ -348,7 +700,7 @@ class VarProSplineCPVF(nn.Module):
             parts.append(self.open_mono[act_o])
         return torch.cat(parts, dim=0)
 
-    @torch.no_grad()
+    @_no_grad()
     def solve_varpro_colors_exact(
         self,
         target_img: torch.Tensor,
@@ -650,6 +1002,28 @@ class VarProSplineCPVF(nn.Module):
             "total_curves": self.n_closed + self.n_open + self.n_ink,
             "total_floats": total_floats,
             "fp16_kb": round(total_floats * 2 / 1024.0, 2),
+        }
+
+    def export_svg_paths(
+        self,
+        *,
+        tau: float = 1.0,
+        precision: int = 6,
+        act_c: Optional["torch.Tensor"] = None,
+        act_o: Optional["torch.Tensor"] = None,
+        act_i: Optional["torch.Tensor"] = None,
+    ) -> Dict[str, List[str]]:
+        """
+        Losslessly export all active VarPro Catmull–Rom splines to exact native SVG
+        `<path d="M ... C ... [Z]"/>` strings via the repaired `arXiv:2011.08232` cubic Bezier conversion.
+        """
+        c_knots = self.closed_knots if act_c is None else self.closed_knots[act_c]
+        o_knots = self.open_knots if act_o is None else self.open_knots[act_o]
+        i_knots = self.ink_knots if act_i is None else self.ink_knots[act_i]
+        return {
+            "closed": [catmull_rom_chain_to_svg_path(c_knots[k], tau=tau, closed=True, precision=precision) for k in range(c_knots.shape[0])],
+            "open": [catmull_rom_chain_to_svg_path(o_knots[k], tau=tau, closed=False, precision=precision) for k in range(o_knots.shape[0])],
+            "ink": [catmull_rom_chain_to_svg_path(i_knots[k], tau=tau, closed=False, precision=precision) for k in range(i_knots.shape[0])],
         }
 
 

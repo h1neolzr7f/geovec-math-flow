@@ -16,19 +16,29 @@ Implements:
 from __future__ import annotations
 
 import ctypes
+import math
 import os
 import subprocess
 import tempfile
 from pathlib import Path
-from typing import Callable, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
-import torch
+import numpy as np
+
+try:
+    import torch
+except ImportError:  # pragma: no cover - CPU/NumPy-only environments
+    torch = None  # type: ignore[assignment]
+
+
+def _is_torch_tensor(x: Any) -> bool:
+    return torch is not None and isinstance(x, torch.Tensor)
 
 _KE_SELF_INTERSECT_FN: Optional[Callable] = None
 _KE_PROBED: bool = False
 
 
-def _get_kernevolve_self_intersections() -> Optional[Callable]:
+def _get_veric_self_intersections() -> Optional[Callable]:
     """Lazily load Lean-4-verified `ke_count_self_intersections_f64` from `libveric_src.so` if available.
 
     Supports cross-host / Colab portability: if `libveric_src.so` is absent or ABI-incompatible
@@ -39,7 +49,7 @@ def _get_kernevolve_self_intersections() -> Optional[Callable]:
         return _KE_SELF_INTERSECT_FN
     _KE_PROBED = True
     candidates = []
-    env_path = os.environ.get("KERNEVOLVE_LIB")
+    env_path = os.environ.get("VERIC_KERNELS_LIB") or os.environ.get("GEOVEC_NATIVE_LIB")
     if env_path:
         candidates.append(Path(env_path))
     here = Path(__file__).resolve()
@@ -80,81 +90,258 @@ def _get_kernevolve_self_intersections() -> Optional[Callable]:
     return _KE_SELF_INTERSECT_FN
 
 
-def polyline_arclength(vertices: torch.Tensor, closed: bool = False) -> torch.Tensor:
+def polyline_arclength(
+    vertices: Union[np.ndarray, "torch.Tensor"],
+    closed: bool = False,
+) -> Union[np.ndarray, "torch.Tensor"]:
     """Total Euclidean arclength of polyline(s) (..., V, 2)."""
+    if _is_torch_tensor(vertices):
+        if closed:
+            dv = torch.roll(vertices, shifts=-1, dims=-2) - vertices
+        else:
+            dv = vertices[..., 1:, :] - vertices[..., :-1, :]
+        return torch.sqrt((dv * dv).sum(dim=-1) + 1e-12).sum(dim=-1)
+    v = np.asarray(vertices, dtype=np.float64)
     if closed:
-        dv = torch.roll(vertices, shifts=-1, dims=-2) - vertices
+        dv = np.roll(v, shift=-1, axis=-2) - v
     else:
-        dv = vertices[..., 1:, :] - vertices[..., :-1, :]
-    return torch.sqrt((dv * dv).sum(dim=-1) + 1e-12).sum(dim=-1)
+        dv = v[..., 1:, :] - v[..., :-1, :]
+    return np.sqrt(np.sum(dv * dv, axis=-1) + 1e-12).sum(axis=-1)
+
+
+def polygon_enclosed_area(
+    vertices: Union[np.ndarray, "torch.Tensor"],
+    *,
+    signed: bool = False,
+) -> Union[np.ndarray, "torch.Tensor"]:
+    """
+    Exact discrete enclosed area of closed planar loop(s) `(..., V, 2)` via the Shoelace formula:
+        A = 0.5 * sum_i (x_i * y_{i+1} - y_i * x_{i+1}).
+    Matches `enclosedArea` in `PaperLib/Geometry/GeometricFlow/CurveShorteningRicci/GageHamiltonFlow.lean`.
+    """
+    if _is_torch_tensor(vertices):
+        v64 = vertices.to(torch.float64)
+        nxt = torch.roll(v64, shifts=-1, dims=-2)
+        area = 0.5 * (v64[..., 0] * nxt[..., 1] - v64[..., 1] * nxt[..., 0]).sum(dim=-1)
+        out = area if signed else area.abs()
+        return out.to(vertices.dtype)
+    v64 = np.asarray(vertices, dtype=np.float64)
+    nxt = np.roll(v64, shift=-1, axis=-2)
+    area = 0.5 * np.sum(v64[..., 0] * nxt[..., 1] - v64[..., 1] * nxt[..., 0], axis=-1)
+    return area if signed else np.abs(area)
+
+
+def gage_isoperimetric_ratio(
+    vertices: Union[np.ndarray, "torch.Tensor"],
+    eps: float = 1e-12,
+) -> Union[np.ndarray, "torch.Tensor"]:
+    """
+    Gage isoperimetric ratio `L^2 / (4 * pi * A)` (>= 1, with equality iff circle), proved
+    monotonically decreasing under convex CSF in `GageHamiltonFlow.lean` (`gageIsoperimetricRatio_monotone`).
+    """
+    L = polyline_arclength(vertices, closed=True)
+    A = polygon_enclosed_area(vertices, signed=False)
+    return (L * L) / (4.0 * math.pi * (A + eps))
+
+
+def gage_hamilton_dt_bound(
+    vertices: Union[np.ndarray, "torch.Tensor"],
+    *,
+    safety: float = 0.25,
+) -> Dict[str, Union[np.ndarray, "torch.Tensor"]]:
+    """
+    Compute the exact per-loop Gage–Hamilton CSF extinction time & safe adaptive step-size guard
+    from `PaperLib/Geometry/GeometricFlow/CurveShorteningRicci/GageHamiltonFlow.lean`:
+      - Area extinction theorem (`enclosedArea_curveShortening_twoPi`):
+            dA/dt = -2*pi  =>  T_area = A_0 / (2*pi).
+      - Radial barrier extinction theorem (`curveShortening_extinction_time_le`):
+            ||gamma(t) - c||^2 <= R_0^2 - 2*t  =>  T_radial <= R_0^2 / 2.
+      - Safe per-loop adaptive time-step guard:
+            dt_max = safety * min(A_0 / (2*pi), R_0^2 / 2) < A_0 / (2*pi)   (for 0 < safety < 1).
+    Prevents small highlight/eyelash loops from collapsing prematurely during global CSF steps!
+    """
+    if not (0.0 < safety < 1.0):
+        raise ValueError(f"safety must lie strictly in (0, 1) so dt_max < A_0 / (2*pi); got {safety}")
+
+    if _is_torch_tensor(vertices):
+        v64 = vertices.to(torch.float64)
+        area = polygon_enclosed_area(v64, signed=False)
+        centroid = v64.mean(dim=-2, keepdim=True)
+        r0 = torch.linalg.norm(v64 - centroid, dim=-1).max(dim=-1).values
+        t_area = area / (2.0 * math.pi)
+        t_radial = 0.5 * (r0 * r0)
+        t_ext = torch.minimum(t_area, t_radial)
+        dt_max = safety * t_ext
+        return {
+            "dt_max": dt_max,
+            "area": area,
+            "r0": r0,
+            "t_area": t_area,
+            "t_radial": t_radial,
+            "t_extinction": t_ext,
+        }
+
+    v64 = np.asarray(vertices, dtype=np.float64)
+    area = polygon_enclosed_area(v64, signed=False)
+    centroid = np.mean(v64, axis=-2, keepdims=True)
+    r0 = np.max(np.linalg.norm(v64 - centroid, axis=-1), axis=-1)
+    t_area = area / (2.0 * math.pi)
+    t_radial = 0.5 * (r0 * r0)
+    t_ext = np.minimum(t_area, t_radial)
+    dt_max = safety * t_ext
+    return {
+        "dt_max": dt_max,
+        "area": area,
+        "r0": r0,
+        "t_area": t_area,
+        "t_radial": t_radial,
+        "t_extinction": t_ext,
+    }
 
 
 def discrete_csf_step(
-    vertices: torch.Tensor,
+    vertices: Union[np.ndarray, "torch.Tensor"],
     dt: float,
     closed: bool = False,
     pin_endpoints: bool = True,
     eps: float = 1e-6,
-) -> torch.Tensor:
+    gage_hamilton_guard: bool = True,
+    gage_safety: float = 0.25,
+) -> Union[np.ndarray, "torch.Tensor"]:
     """
     Single unconditionally stable semi-implicit Discrete Curve-Shortening Flow step:
-        (M + dt * L) γ^{n+1} = M γ^n
+        (M + dt_eff * L) γ^{n+1} = M γ^n
     where M_i is the lumped dual arclength at vertex i and L is the 1D inverse-length
     Laplace–Beltrami stiffness matrix on the curve.
 
-    Args:
-        vertices: (..., V, 2) polyline vertices
-        dt:       positive flow time step Δt > 0
-        closed:   whether the polyline is a closed Jordan loop
-        pin_endpoints: for open curves, pin endpoints (Dirichlet BC) or let them retract (Neumann BC)
+    When `closed=True` and `gage_hamilton_guard=True` (default), enforces the per-loop
+    Gage–Hamilton adaptive step-size bound (`GageHamiltonFlow.lean`):
+        dt_eff = min(dt, gage_safety * min(A_0 / (2*pi), R_0^2 / 2)) < A_0 / (2*pi)
+    preventing small anime highlight/eyelash loops from collapsing prematurely while leaving
+    large contour loops unaffected!
+
+    Supports both `torch.Tensor` and `np.ndarray` inputs of shape `(..., V, 2)`.
     """
-    orig_shape = vertices.shape
+    use_torch = _is_torch_tensor(vertices)
+
+    if use_torch:
+        orig_shape = vertices.shape
+        V = orig_shape[-2]
+        orig_dtype = vertices.dtype
+        batch_verts = vertices.reshape(-1, V, 2).to(torch.float64)
+        B = batch_verts.shape[0]
+        device = vertices.device
+        dtype = torch.float64
+
+        if closed:
+            if gage_hamilton_guard:
+                gh = gage_hamilton_dt_bound(batch_verts, safety=gage_safety)
+                dt_vec = torch.minimum(
+                    torch.full((B,), float(dt), device=device, dtype=dtype),
+                    gh["dt_max"].to(dtype),
+                ).unsqueeze(-1)  # (B, 1)
+            else:
+                dt_vec = torch.full((B, 1), float(dt), device=device, dtype=dtype)
+
+            dv = torch.roll(batch_verts, shifts=-1, dims=1) - batch_verts  # (B, V, 2)
+            seg_len = torch.sqrt((dv * dv).sum(dim=-1) + eps * eps).clamp(min=1e-4)
+            inv_len = 1.0 / seg_len
+            mass = 0.5 * (seg_len + torch.roll(seg_len, shifts=1, dims=1))  # (B, V)
+
+            idx = torch.arange(V, device=device)
+            idx_next = (idx + 1) % V
+            idx_prev = (idx - 1) % V
+
+            A = torch.zeros(B, V, V, device=device, dtype=dtype)
+            diag_L = inv_len + torch.roll(inv_len, shifts=1, dims=1)
+            A[:, idx, idx] = mass + dt_vec * diag_L + 1e-9
+            A[:, idx, idx_next] = -dt_vec * inv_len
+            A[:, idx, idx_prev] = -dt_vec * torch.roll(inv_len, shifts=1, dims=1)
+
+            rhs = mass.unsqueeze(-1) * batch_verts
+            sol = torch.linalg.solve(A, rhs)
+        else:
+            dv = batch_verts[:, 1:, :] - batch_verts[:, :-1, :]
+            seg_len = torch.sqrt((dv * dv).sum(dim=-1) + eps * eps).clamp(min=1e-4)
+            inv_len = 1.0 / seg_len
+
+            mass = torch.zeros(B, V, device=device, dtype=dtype)
+            mass[:, :-1] += 0.5 * seg_len
+            mass[:, 1:] += 0.5 * seg_len
+
+            A = torch.zeros(B, V, V, device=device, dtype=dtype)
+            idx = torch.arange(V, device=device)
+            A[:, idx, idx] = mass + 1e-9
+            e_idx = torch.arange(V - 1, device=device)
+            A[:, e_idx, e_idx] += dt * inv_len
+            A[:, e_idx + 1, e_idx + 1] += dt * inv_len
+            A[:, e_idx, e_idx + 1] -= dt * inv_len
+            A[:, e_idx + 1, e_idx] -= dt * inv_len
+
+            rhs = mass.unsqueeze(-1) * batch_verts
+            if pin_endpoints:
+                A[:, 0, :] = 0.0
+                A[:, 0, 0] = 1.0
+                rhs[:, 0, :] = batch_verts[:, 0, :]
+                A[:, V - 1, :] = 0.0
+                A[:, V - 1, V - 1] = 1.0
+                rhs[:, V - 1, :] = batch_verts[:, V - 1, :]
+
+            sol = torch.linalg.solve(A, rhs)
+
+        return sol.to(orig_dtype).reshape(orig_shape)
+
+    # Pure NumPy float64 path (exact same semi-implicit system & Gage-Hamilton per-loop guard!)
+    v_in = np.asarray(vertices)
+    orig_shape = v_in.shape
+    orig_dtype = v_in.dtype if np.issubdtype(v_in.dtype, np.floating) else np.float64
     V = orig_shape[-2]
-    orig_dtype = vertices.dtype
-    batch_verts = vertices.reshape(-1, V, 2).to(torch.float64)
+    batch_verts = v_in.reshape(-1, V, 2).astype(np.float64)
     B = batch_verts.shape[0]
-    device = vertices.device
-    dtype = torch.float64
 
     if closed:
-        dv = torch.roll(batch_verts, shifts=-1, dims=1) - batch_verts  # (B, V, 2)
-        seg_len = torch.sqrt((dv * dv).sum(dim=-1) + eps * eps).clamp(min=1e-4)
-        inv_len = 1.0 / seg_len
-        # Dual vertex mass M_i = 0.5 * (L_{i-1} + L_i)
-        mass = 0.5 * (seg_len + torch.roll(seg_len, shifts=1, dims=1))  # (B, V)
+        if gage_hamilton_guard:
+            gh = gage_hamilton_dt_bound(batch_verts, safety=gage_safety)
+            dt_vec = np.minimum(float(dt), np.asarray(gh["dt_max"], dtype=np.float64))[:, None]  # (B, 1)
+        else:
+            dt_vec = np.full((B, 1), float(dt), dtype=np.float64)
 
-        # Build (B, V, V) SPD system A = diag(M) + dt * L
-        idx = torch.arange(V, device=device)
+        dv = np.roll(batch_verts, shift=-1, axis=1) - batch_verts
+        seg_len = np.maximum(np.sqrt(np.sum(dv * dv, axis=-1) + eps * eps), 1e-4)
+        inv_len = 1.0 / seg_len
+        mass = 0.5 * (seg_len + np.roll(seg_len, shift=1, axis=1))
+
+        idx = np.arange(V)
         idx_next = (idx + 1) % V
         idx_prev = (idx - 1) % V
 
-        A = torch.zeros(B, V, V, device=device, dtype=dtype)
-        diag_L = inv_len + torch.roll(inv_len, shifts=1, dims=1)
-        A[:, idx, idx] = mass + dt * diag_L + 1e-9
-        A[:, idx, idx_next] = -dt * inv_len
-        A[:, idx, idx_prev] = -dt * torch.roll(inv_len, shifts=1, dims=1)
+        A = np.zeros((B, V, V), dtype=np.float64)
+        diag_L = inv_len + np.roll(inv_len, shift=1, axis=1)
+        A[:, idx, idx] = mass + dt_vec * diag_L + 1e-9
+        A[:, idx, idx_next] = -dt_vec * inv_len
+        A[:, idx, idx_prev] = -dt_vec * np.roll(inv_len, shift=1, axis=1)
 
-        rhs = mass.unsqueeze(-1) * batch_verts  # (B, V, 2)
-        sol = torch.linalg.solve(A, rhs)
+        rhs = mass[:, :, None] * batch_verts
+        sol = np.linalg.solve(A, rhs)
     else:
-        dv = batch_verts[:, 1:, :] - batch_verts[:, :-1, :]  # (B, V-1, 2)
-        seg_len = torch.sqrt((dv * dv).sum(dim=-1) + eps * eps).clamp(min=1e-4)
+        dv = batch_verts[:, 1:, :] - batch_verts[:, :-1, :]
+        seg_len = np.maximum(np.sqrt(np.sum(dv * dv, axis=-1) + eps * eps), 1e-4)
         inv_len = 1.0 / seg_len
 
-        mass = torch.zeros(B, V, device=device, dtype=dtype)
+        mass = np.zeros((B, V), dtype=np.float64)
         mass[:, :-1] += 0.5 * seg_len
         mass[:, 1:] += 0.5 * seg_len
 
-        A = torch.zeros(B, V, V, device=device, dtype=dtype)
-        idx = torch.arange(V, device=device)
+        A = np.zeros((B, V, V), dtype=np.float64)
+        idx = np.arange(V)
         A[:, idx, idx] = mass + 1e-9
-        e_idx = torch.arange(V - 1, device=device)
+        e_idx = np.arange(V - 1)
         A[:, e_idx, e_idx] += dt * inv_len
         A[:, e_idx + 1, e_idx + 1] += dt * inv_len
         A[:, e_idx, e_idx + 1] -= dt * inv_len
         A[:, e_idx + 1, e_idx] -= dt * inv_len
 
-        rhs = mass.unsqueeze(-1) * batch_verts
+        rhs = mass[:, :, None] * batch_verts
         if pin_endpoints:
             A[:, 0, :] = 0.0
             A[:, 0, 0] = 1.0
@@ -163,23 +350,32 @@ def discrete_csf_step(
             A[:, V - 1, V - 1] = 1.0
             rhs[:, V - 1, :] = batch_verts[:, V - 1, :]
 
-        sol = torch.linalg.solve(A, rhs)
+        sol = np.linalg.solve(A, rhs)
 
-    return sol.to(orig_dtype).reshape(orig_shape)
+    return sol.astype(orig_dtype).reshape(orig_shape)
 
 
 def discrete_csf_trajectory(
-    vertices: torch.Tensor,
+    vertices: Union[np.ndarray, "torch.Tensor"],
     num_steps: int,
     dt: float,
     closed: bool = False,
     pin_endpoints: bool = True,
-) -> List[torch.Tensor]:
+    gage_hamilton_guard: bool = True,
+    gage_safety: float = 0.25,
+) -> List[Union[np.ndarray, "torch.Tensor"]]:
     """Compute full forward Curve-Shortening Flow trajectory [γ_0, γ_1, ..., γ_T]."""
     traj = [vertices]
     cur = vertices
     for _ in range(num_steps):
-        cur = discrete_csf_step(cur, dt=dt, closed=closed, pin_endpoints=pin_endpoints)
+        cur = discrete_csf_step(
+            cur,
+            dt=dt,
+            closed=closed,
+            pin_endpoints=pin_endpoints,
+            gage_hamilton_guard=gage_hamilton_guard,
+            gage_safety=gage_safety,
+        )
         traj.append(cur)
     return traj
 
@@ -188,33 +384,42 @@ def _ccw(p1: torch.Tensor, p2: torch.Tensor, p3: torch.Tensor) -> torch.Tensor:
     return (p3[..., 1] - p1[..., 1]) * (p2[..., 0] - p1[..., 0]) - (p2[..., 1] - p1[..., 1]) * (p3[..., 0] - p1[..., 0])
 
 
-def count_self_intersections(vertices: torch.Tensor, closed: bool = True, *, use_native: bool = True) -> int:
+def count_self_intersections(
+    vertices: Union[np.ndarray, "torch.Tensor"],
+    closed: bool = True,
+    *,
+    use_native: bool = True,
+) -> int:
     """
     Exact count of non-adjacent segment self-intersections for a single 2D polyline (V, 2).
     Used to verify embeddedness preservation under Curve-Shortening Flow vs Gaussian noise.
 
     Fast path: automatically dispatches zero-copy to our Lean-4-verified sweep-line C99 kernel
     (`VeriCKernels.SelfIntersection` in `libveric_src.so`, 270x-3495x faster) when available,
-    falling back transparently to the pure PyTorch loop otherwise.
+    falling back transparently to the pure PyTorch / NumPy loop otherwise.
     """
-    pts = vertices.detach().cpu()
+    if _is_torch_tensor(vertices):
+        pts = vertices.detach().cpu().numpy()
+    else:
+        pts = np.asarray(vertices)
     V = pts.shape[0]
     if use_native and pts.ndim == 2 and pts.shape[1] == 2:
-        fn = _get_kernevolve_self_intersections()
+        fn = _get_veric_self_intersections()
         if fn is not None:
-            pts64 = pts.contiguous().double()
-            ptr = ctypes.cast(pts64.data_ptr(), ctypes.POINTER(ctypes.c_double))
+            pts64 = np.ascontiguousarray(pts, dtype=np.float64)
+            ptr = pts64.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
             res = int(fn(ptr, V, 1 if closed else 0))
             if res >= 0:
                 return res
 
+    pts64 = np.asarray(pts, dtype=np.float64)
     if closed:
-        a = pts
-        b = torch.roll(pts, shifts=-1, dims=0)
+        a = pts64
+        b = np.roll(pts64, shift=-1, axis=0)
         M = V
     else:
-        a = pts[:-1]
-        b = pts[1:]
+        a = pts64[:-1]
+        b = pts64[1:]
         M = V - 1
 
     count = 0
@@ -228,7 +433,7 @@ def count_self_intersections(vertices: torch.Tensor, closed: bool = True, *, use
             d2 = _ccw(p1, p2, q2)
             d3 = _ccw(q1, q2, p1)
             d4 = _ccw(q1, q2, p2)
-            if (d1 * d2 < 0) and (d3 * d4 < 0):
+            if (d1 * d2 < 0.0) and (d3 * d4 < 0.0):
                 count += 1
     return count
 
