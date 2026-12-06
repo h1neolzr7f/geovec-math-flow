@@ -222,16 +222,28 @@ class TestDeliverable1FredholmBIE(unittest.TestCase):
         cm = np.stack([0.2 - 0.1 * mid[:, 1], 0.6 + 0.1 * mid[:, 0], np.full(M, 0.3)], axis=-1)
 
         field_raw = FredholmBIEField(a, b, cp, cm)
-        st_raw = field_raw.solve_exact_bie(ridge=1e-6, normalize_domain=False)
+        st_raw = field_raw.solve_exact_bie(ridge=1e-6, normalize_domain=False, compute_diagnostics=True)
 
         field_norm = FredholmBIEField(a, b, cp, cm)
-        st_norm = field_norm.solve_exact_bie(ridge=1e-6, normalize_domain=True, max_half_extent=0.35)
+        st_norm = field_norm.solve_exact_bie(
+            ridge=1e-6, normalize_domain=True, max_half_extent=0.35, compute_diagnostics=True
+        )
+
+        # Also verify fast production default (compute_diagnostics=False) & pure-NumPy render_image fallback
+        field_fast = FredholmBIEField(a, b, cp, cm)
+        st_fast = field_fast.solve_exact_bie(ridge=1e-6, normalize_domain=True, max_half_extent=0.35)
+        self.assertNotIn("slp_min_eig", st_fast)
+        self.assertIn("scale_factor", st_fast)
+        self.assertTrue(st_fast["equilibrated"])
+        rendered = field_fast.render_image(32, 32, chunk_size=256)
+        self.assertEqual(rendered.shape, (32, 32, 3))
+        self.assertTrue(np.all(np.isfinite(rendered)))
 
         print(
             f"[A/B 1b: CPVF Canvas-Frame + Star BIE] "
             f"Raw: diam={st_raw['diam_after']:.3f}, SPD={st_raw['slp_is_spd']}, min_eig={st_raw['slp_min_eig']:.3e}, cond={st_raw['slp_cond']:.1f} | "
             f"Norm: diam={st_norm['diam_after']:.3f}, SPD={st_norm['slp_is_spd']}, min_eig={st_norm['slp_min_eig']:.3e}, cond={st_norm['slp_cond']:.1f}, "
-            f"b_err={st_norm['mean_boundary_err']:.2e}"
+            f"sys_cond={st_norm['system_cond']:.1f}, b_err={st_norm['mean_boundary_err']:.2e}"
         )
 
         self.assertFalse(st_raw["slp_is_spd"])
@@ -240,6 +252,10 @@ class TestDeliverable1FredholmBIE(unittest.TestCase):
         self.assertLess(st_norm["mean_boundary_err"], 1e-4)
         # Zero-net-charge gauge equivalence: u0 matches!
         self.assertLess(float(np.max(np.abs(field_raw.u0 - field_norm.u0))), 5e-3)
+        # Equilibrated vs non-equilibrated solve equivalence
+        field_noeq = FredholmBIEField(a, b, cp, cm)
+        field_noeq.solve_exact_bie(ridge=1e-6, normalize_domain=True, equilibrate=False)
+        self.assertLess(float(np.max(np.abs(field_fast.u0 - field_noeq.u0))), 1e-8)
 
 
 class TestDeliverable2MorozovIBP(unittest.TestCase):
@@ -481,9 +497,12 @@ class TestDeliverable3GageHamiltonAndBezier(unittest.TestCase):
         self.assertAlmostEqual(float(cr52[0, 1]), 245.233, places=6)
 
         # Chain conversion, C^1 continuity, subdivision agreement, and native SVG <path C ...>
+        # Exact uniform arXiv:2011.08232 mode (alpha=0.0, corner_angle_deg=None, max_handle_ratio=None)
         knots = np.array([[0.0, 0.0], [0.4, 0.8], [1.2, 0.6], [1.8, -0.3], [1.1, -0.9], [0.2, -0.5]])
         for closed in (False, True):
-            segs = catmull_rom_chain_to_bezier(knots, tau=1.0, closed=closed)
+            segs = catmull_rom_chain_to_bezier(
+                knots, tau=1.0, closed=closed, alpha=0.0, corner_angle_deg=None, max_handle_ratio=None
+            )
             pos_gap, tan_gap = verify_bezier_chain_c1_continuity(segs, closed=closed)
             self.assertLess(pos_gap, 1e-14)
             self.assertLess(tan_gap, 1e-13)
@@ -494,10 +513,37 @@ class TestDeliverable3GageHamiltonAndBezier(unittest.TestCase):
             if not closed:
                 bez_pts = np.vstack([bez_pts, segs[-1, 3:4]])
             self.assertLess(float(np.max(np.abs(sub_pts - bez_pts))), 1e-13)
-            svg_d = catmull_rom_chain_to_svg_path(knots, tau=1.0, closed=closed)
+            svg_d = catmull_rom_chain_to_svg_path(
+                knots, tau=1.0, closed=closed, alpha=0.0, corner_angle_deg=None, max_handle_ratio=None
+            )
             self.assertTrue(svg_d.startswith("M "))
             self.assertIn(" C ", svg_d)
             self.assertEqual(svg_d.endswith(" Z"), closed)
+
+        # v11.1 default centripetal (alpha=0.5) + corner-breaking (80 deg) + handle clamping (0.5x)
+        # Prevents handle explosion on sharp anime hair spikes with huge chord-length jumps!
+        hair_spike = np.array(
+            [[0.0, 0.0], [40.0, 10.0], [40.2, 10.2], [5.0, 35.0], [0.0, 20.0]],
+            dtype=np.float64,
+        )
+        bez_unif = catmull_rom_chain_to_bezier(
+            hair_spike, tau=1.0, closed=True, alpha=0.0, corner_angle_deg=None, max_handle_ratio=None
+        )
+        bez_cent = catmull_rom_chain_to_bezier(hair_spike, tau=1.0, closed=True)
+        # On the tiny 0.28px tip segment (index 1), uniform explodes > 15x chord while centripetal clamps <= 0.5x!
+        chord_tip = float(np.linalg.norm(bez_cent[1, 3] - bez_cent[1, 0]))
+        ratio_unif = max(
+            float(np.linalg.norm(bez_unif[1, 1] - bez_unif[1, 0])),
+            float(np.linalg.norm(bez_unif[1, 2] - bez_unif[1, 3])),
+        ) / chord_tip
+        ratio_cent = max(
+            float(np.linalg.norm(bez_cent[1, 1] - bez_cent[1, 0])),
+            float(np.linalg.norm(bez_cent[1, 2] - bez_cent[1, 3])),
+        ) / chord_tip
+        self.assertGreater(ratio_unif, 15.0)
+        self.assertLessEqual(ratio_cent, 0.5 + 1e-9)
+        c0_cent, _ = verify_bezier_chain_c1_continuity(bez_cent, closed=True)
+        self.assertLess(c0_cent, 1e-13)
 
 
 class TestDeliverable4SE2TTVPolarSVD(unittest.TestCase):
@@ -559,6 +605,14 @@ class TestDeliverable4SE2TTVPolarSVD(unittest.TestCase):
         self.assertAlmostEqual(res["angular_separation_rad"], math.pi / 2.0, places=5)
         self.assertGreater(res_buggy["energy_direct"], res["energy_direct"] * 10.0)
 
+        # v11.1 auto-scaled xi on small [-1, 1]^2 normalized crossing (gap ~ 0.02)
+        res_auto = untangle_crossing_strands_se2(
+            in_a * 0.04, in_b * 0.04, out_a * 0.04, out_b * 0.04, eps=0.1, xi="auto", refine_steps=20
+        )
+        self.assertEqual(res_auto["pairing"], "direct")
+        self.assertLess(res_auto["xi_used"], 0.1)
+        self.assertGreaterEqual(res_auto["xi_used"], 0.02)
+
     def test_ttv_cardano_prox_fft_helmholtz_and_admm_segmentation(self) -> None:
         # 1. Cardano TL1 proximal global optimality verified against brute-force 1D grid search
         #    in BOTH convex regime (lam <= a^2/(2(a+1))) AND nonconvex jump regime (lam > a^2/(2(a+1)))
@@ -607,7 +661,13 @@ class TestDeliverable4SE2TTVPolarSVD(unittest.TestCase):
         noisy = np.clip(clean + rng.normal(0.0, 0.08, size=(H, W)), 0.0, 1.0)
 
         res_ttv = ttv_segment_admm(noisy, num_phases=3, a=0.5, mu=0.06, beta1=1.0, beta2=1.0, max_iters=120, tol=1e-4)
+        res_ttv_tracked = ttv_segment_admm(
+            noisy, num_phases=3, a=0.5, mu=0.06, beta1=1.0, beta2=1.0, max_iters=120, tol=1e-4, track_energy=True
+        )
         res_tv = ttv_segment_admm(noisy, num_phases=3, mu=0.06, beta1=1.0, beta2=1.0, max_iters=120, tol=1e-4, use_l1_tv=True)
+        self.assertEqual(len(res_ttv.energy_history), 0)
+        self.assertEqual(len(res_ttv_tracked.energy_history), res_ttv_tracked.iters + 1)
+        self.assertTrue(np.array_equal(res_ttv.labels, res_ttv_tracked.labels))
 
         # Match sorted phase centers to GT
         def _seg_acc(res) -> float:

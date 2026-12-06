@@ -260,29 +260,85 @@ def catmull_rom_chain_to_bezier(
     knots: Union[np.ndarray, "torch.Tensor"],
     tau: float = 1.0,
     closed: bool = False,
+    alpha: float = 0.5,
+    corner_angle_deg: Optional[float] = 80.0,
+    max_handle_ratio: Optional[float] = 0.5,
 ) -> Union[np.ndarray, "torch.Tensor"]:
     """
-    Convert a Catmull-Rom spline knot chain `(..., V, D)` into exact piecewise Cubic Bezier
-    segments `(..., N_seg, 4, D)` (`N_seg = V` if `closed`, else `V - 1`) with guaranteed `C^1`
-    continuity across every join (using the exact same phantom endpoint reflection as
-    `subdivide_catmull_rom`).
+    Convert a Catmull-Rom spline knot chain `(..., V, D)` into piecewise Cubic Bezier
+    segments `(..., N_seg, 4, D)` (`N_seg = V` if `closed`, else `V - 1`).
+
+    Defaults (`alpha=0.5`, `corner_angle_deg=80.0`, `max_handle_ratio=0.5`) implement
+    production-hardened **centripetal Catmull-Rom** (Yuksel-Schaefer-Keyser 2011; cusp- and
+    loop-free even across extreme chord-length jumps) with automatic `C^0` corner-angle breaking
+    and handle-to-chord clamping to prevent overshoot on sharp anime hair tips and corners.
+
+    Pass `alpha=0.0, corner_angle_deg=None, max_handle_ratio=None` for the exact uniform-tension
+    `C^1` `arXiv:2011.08232` conversion matching `subdivide_catmull_rom` to machine precision.
     """
+    eps = 1e-12
+    t_val = float(tau)
+    a_val = float(alpha)
+
     if _is_torch_tensor(knots):
         if closed:
             p0 = torch.roll(knots, shifts=1, dims=-2)
             p1 = knots
             p2 = torch.roll(knots, shifts=-1, dims=-2)
             p3 = torch.roll(knots, shifts=-2, dims=-2)
-            quads = torch.stack([p0, p1, p2, p3], dim=-2)  # (..., V, 4, D)
         else:
             p_start = 2.0 * knots[..., 0:1, :] - knots[..., 1:2, :]
             p_end = 2.0 * knots[..., -1:, :] - knots[..., -2:-1, :]
             padded = torch.cat([p_start, knots, p_end], dim=-2)
-            quads = torch.stack(
-                [padded[..., :-3, :], padded[..., 1:-2, :], padded[..., 2:-1, :], padded[..., 3:, :]],
-                dim=-2,
-            )
-        return catmull_rom_to_bezier_points(quads, tau=tau)
+            p0 = padded[..., :-3, :]
+            p1 = padded[..., 1:-2, :]
+            p2 = padded[..., 2:-1, :]
+            p3 = padded[..., 3:, :]
+
+        if a_val == 0.0 and corner_angle_deg is None and max_handle_ratio is None:
+            quads = torch.stack([p0, p1, p2, p3], dim=-2)
+            return catmull_rom_to_bezier_points(quads, tau=t_val)
+
+        v01 = p1 - p0
+        v12 = p2 - p1
+        v23 = p3 - p2
+        if a_val == 0.0:
+            m1 = 0.5 * (p2 - p0)
+            m2 = 0.5 * (p3 - p1)
+        else:
+            d1 = torch.linalg.norm(v01, dim=-1, keepdim=True).clamp(min=eps).pow(a_val)
+            d2 = torch.linalg.norm(v12, dim=-1, keepdim=True).clamp(min=eps).pow(a_val)
+            d3 = torch.linalg.norm(v23, dim=-1, keepdim=True).clamp(min=eps).pow(a_val)
+            m1 = (d2 * d2 / (d1 * (d1 + d2))) * v01 + (d1 / (d1 + d2)) * v12
+            m2 = (d3 / (d2 + d3)) * v12 + (d2 * d2 / (d3 * (d2 + d3))) * v23
+
+        h1 = (t_val / 3.0) * m1
+        h2 = -(t_val / 3.0) * m2
+
+        if corner_angle_deg is not None:
+            cos_thresh = math.cos(math.radians(float(corner_angle_deg)))
+            n01 = v01 / (torch.linalg.norm(v01, dim=-1, keepdim=True) + eps)
+            n12 = v12 / (torch.linalg.norm(v12, dim=-1, keepdim=True) + eps)
+            n23 = v23 / (torch.linalg.norm(v23, dim=-1, keepdim=True) + eps)
+            sharp_p1 = (n01 * n12).sum(dim=-1, keepdim=True) < cos_thresh
+            sharp_p2 = (n12 * n23).sum(dim=-1, keepdim=True) < cos_thresh
+            if not closed:
+                sharp_p1 = sharp_p1.clone()
+                sharp_p2 = sharp_p2.clone()
+                sharp_p1[..., 0:1, :] = False
+                sharp_p2[..., -1:, :] = False
+            h1 = torch.where(sharp_p1, (t_val / 3.0) * v12, h1)
+            h2 = torch.where(sharp_p2, -(t_val / 3.0) * v12, h2)
+
+        if max_handle_ratio is not None:
+            chord = torch.linalg.norm(v12, dim=-1, keepdim=True)
+            lim = float(max_handle_ratio) * chord
+            l1 = torch.linalg.norm(h1, dim=-1, keepdim=True)
+            l2 = torch.linalg.norm(h2, dim=-1, keepdim=True)
+            h1 = torch.where(l1 > lim, h1 * (lim / l1.clamp(min=eps)), h1)
+            h2 = torch.where(l2 > lim, h2 * (lim / l2.clamp(min=eps)), h2)
+
+        return torch.stack([p1, p1 + h1, p2 + h2, p2], dim=-2)
 
     k = np.asarray(knots, dtype=np.float64)
     if closed:
@@ -290,16 +346,57 @@ def catmull_rom_chain_to_bezier(
         p1 = k
         p2 = np.roll(k, shift=-1, axis=-2)
         p3 = np.roll(k, shift=-2, axis=-2)
-        quads = np.stack([p0, p1, p2, p3], axis=-2)
     else:
         p_start = 2.0 * k[..., 0:1, :] - k[..., 1:2, :]
         p_end = 2.0 * k[..., -1:, :] - k[..., -2:-1, :]
         padded = np.concatenate([p_start, k, p_end], axis=-2)
-        quads = np.stack(
-            [padded[..., :-3, :], padded[..., 1:-2, :], padded[..., 2:-1, :], padded[..., 3:, :]],
-            axis=-2,
-        )
-    return catmull_rom_to_bezier_points(quads, tau=tau)
+        p0 = padded[..., :-3, :]
+        p1 = padded[..., 1:-2, :]
+        p2 = padded[..., 2:-1, :]
+        p3 = padded[..., 3:, :]
+
+    if a_val == 0.0 and corner_angle_deg is None and max_handle_ratio is None:
+        quads = np.stack([p0, p1, p2, p3], axis=-2)
+        return catmull_rom_to_bezier_points(quads, tau=t_val)
+
+    v01 = p1 - p0
+    v12 = p2 - p1
+    v23 = p3 - p2
+    if a_val == 0.0:
+        m1 = 0.5 * (p2 - p0)
+        m2 = 0.5 * (p3 - p1)
+    else:
+        d1 = np.maximum(np.linalg.norm(v01, axis=-1, keepdims=True), eps) ** a_val
+        d2 = np.maximum(np.linalg.norm(v12, axis=-1, keepdims=True), eps) ** a_val
+        d3 = np.maximum(np.linalg.norm(v23, axis=-1, keepdims=True), eps) ** a_val
+        m1 = (d2 * d2 / (d1 * (d1 + d2))) * v01 + (d1 / (d1 + d2)) * v12
+        m2 = (d3 / (d2 + d3)) * v12 + (d2 * d2 / (d3 * (d2 + d3))) * v23
+
+    h1 = (t_val / 3.0) * m1
+    h2 = -(t_val / 3.0) * m2
+
+    if corner_angle_deg is not None:
+        cos_thresh = math.cos(math.radians(float(corner_angle_deg)))
+        n01 = v01 / (np.linalg.norm(v01, axis=-1, keepdims=True) + eps)
+        n12 = v12 / (np.linalg.norm(v12, axis=-1, keepdims=True) + eps)
+        n23 = v23 / (np.linalg.norm(v23, axis=-1, keepdims=True) + eps)
+        sharp_p1 = np.sum(n01 * n12, axis=-1, keepdims=True) < cos_thresh
+        sharp_p2 = np.sum(n12 * n23, axis=-1, keepdims=True) < cos_thresh
+        if not closed:
+            sharp_p1[..., 0:1, :] = False
+            sharp_p2[..., -1:, :] = False
+        h1 = np.where(sharp_p1, (t_val / 3.0) * v12, h1)
+        h2 = np.where(sharp_p2, -(t_val / 3.0) * v12, h2)
+
+    if max_handle_ratio is not None:
+        chord = np.linalg.norm(v12, axis=-1, keepdims=True)
+        lim = float(max_handle_ratio) * chord
+        l1 = np.linalg.norm(h1, axis=-1, keepdims=True)
+        l2 = np.linalg.norm(h2, axis=-1, keepdims=True)
+        h1 = np.where(l1 > lim, h1 * (lim / np.maximum(l1, eps)), h1)
+        h2 = np.where(l2 > lim, h2 * (lim / np.maximum(l2, eps)), h2)
+
+    return np.stack([p1, p1 + h1, p2 + h2, p2], axis=-2)
 
 
 def verify_bezier_chain_c1_continuity(
@@ -361,9 +458,19 @@ def catmull_rom_chain_to_svg_path(
     tau: float = 1.0,
     closed: bool = False,
     precision: int = 6,
+    alpha: float = 0.5,
+    corner_angle_deg: Optional[float] = 80.0,
+    max_handle_ratio: Optional[float] = 0.5,
 ) -> str:
-    """Losslessly convert a 2D Catmull-Rom knot chain `(V, 2)` to an exact native SVG `<path d="..."/>` string."""
-    segs = catmull_rom_chain_to_bezier(knots, tau=tau, closed=closed)
+    """Convert a 2D Catmull-Rom knot chain `(V, 2)` to an exact native SVG `<path d="..."/>` string."""
+    segs = catmull_rom_chain_to_bezier(
+        knots,
+        tau=tau,
+        closed=closed,
+        alpha=alpha,
+        corner_angle_deg=corner_angle_deg,
+        max_handle_ratio=max_handle_ratio,
+    )
     return bezier_chain_to_svg_path(segs, closed=closed, precision=precision)
 
 
