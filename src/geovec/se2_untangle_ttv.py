@@ -872,6 +872,15 @@ def polar_svd_forward(
       2. Eigendecompose `H = V diag(S) V^T` sorted in descending singular-value order.
       3. Set `U = Q V`, `Vt = V^T`.
     For wide matrices `m < n`, applies the same algorithm to `A^T` and transposes back.
+
+    PROD-GUARD-09 (Condition-Aware Gram-Squaring Guard):
+    Forming the normal equations `G = M^T M` squares the condition number (`cond(G) = kappa(M)^2`),
+    causing catastrophic loss of singular-value accuracy and left-singular orthogonality when
+    `kappa(M) >= 1e3`. For well-conditioned matrices (`cond(G) <= 1e6`, `s_min / s_max >= 1e-3`,
+    and `||U^T U - I||_F <= 1e-11`), this uses the fast spectral Gram polar path; whenever `G` is
+    non-finite, non-PD, ill-conditioned (`cond(G) > 1e6` / `s_min / s_max < 1e-3`), rank-deficient,
+    or exhibits residual orthogonality drift (`||U^T U - I||_F > 1e-11`), it transparently falls
+    back to direct LAPACK `np.linalg.svd(M, full_matrices=False)`.
     """
     M = np.asarray(A, dtype=np.float64)
     if M.ndim != 2:
@@ -883,24 +892,50 @@ def polar_svd_forward(
         m, n = n, m
         transposed = True
 
+    if n == 0:
+        U = np.empty((m, 0), dtype=np.float64)
+        S = np.empty((0,), dtype=np.float64)
+        Vt = np.empty((0, 0), dtype=np.float64)
+        return (Vt.T, S, U.T) if transposed else (U, S, Vt)
+
     if use_newton_schulz:
         Q, H = _newton_schulz_polar_np(M, iters=ns_iters)
     else:
         # Exact spectral polar decomposition via Gram matrix G = M^T M = V S^2 V^T
-        G = M.T @ M
-        evals, V_raw = np.linalg.eigh(G)
-        order = np.argsort(evals)[::-1]
-        evals = np.maximum(evals[order], 0.0)
-        V = V_raw[:, order]
-        S = np.sqrt(evals)
-        # Positive singular values give Q = M V S^{-1} V^T; guard near-zero singular values cleanly
-        S_inv = np.where(S > 1e-14, 1.0 / np.maximum(S, 1e-14), 0.0)
-        U = (M @ V) * S_inv[None, :]
-        # Ensure orthonormal columns if rank-deficient
-        if np.any(S <= 1e-14):
-            U_full, S_full, Vt_full = np.linalg.svd(M, full_matrices=False)
-            U, S, V = U_full, S_full, Vt_full.T
-        Vt = V.T
+        # Guard against overflow/underflow, non-PD G, Gram-squaring (cond(G) > 1e6),
+        # and orthogonality loss (||U^T U - I||_F > 1e-11).
+        need_svd_fallback = False
+        with np.errstate(over="ignore", invalid="ignore"):
+            G = M.T @ M
+        if not np.all(np.isfinite(G)):
+            need_svd_fallback = True
+        else:
+            evals_raw, V_raw = np.linalg.eigh(G)
+            order = np.argsort(evals_raw)[::-1]
+            evals_desc = evals_raw[order]
+            if (
+                not np.all(np.isfinite(evals_desc))
+                or evals_desc[0] <= 0.0
+                or evals_desc[-1] <= 0.0
+                or evals_desc[0] > 1e6 * evals_desc[-1]
+            ):
+                need_svd_fallback = True
+            else:
+                V = V_raw[:, order]
+                S = np.sqrt(evals_desc)
+                if np.any(S <= 1e-14):
+                    need_svd_fallback = True
+                else:
+                    U = (M @ V) / S[None, :]
+                    ortho_err = float(np.linalg.norm(U.T @ U - np.eye(n, dtype=np.float64)))
+                    if not math.isfinite(ortho_err) or ortho_err > 1e-11:
+                        need_svd_fallback = True
+
+        if need_svd_fallback:
+            U, S, Vt = np.linalg.svd(M, full_matrices=False)
+        else:
+            Vt = V.T
+
         if transposed:
             return Vt.T, S, U.T
         return U, S, Vt
@@ -956,15 +991,16 @@ def polar_svd_backward(
     gS = np.zeros_like(S64) if grad_S is None else np.asarray(grad_S, dtype=np.float64)
     gV = np.zeros_like(V64) if grad_Vt is None else np.asarray(grad_Vt, dtype=np.float64).T
 
-    # Antisymmetric inverse squared-singular-value gap matrix F_{ij} = 1 / (S_j^2 - S_i^2)
-    s2 = S64 * S64
-    diff = s2[None, :] - s2[:, None]  # diff[i, j] = S_j^2 - S_i^2
+    # Antisymmetric inverse squared-singular-value gap matrix F_{ij} = 1 / (S_j^2 - S_i^2).
+    # Factored form (S_j - S_i) * (S_j + S_i) avoids catastrophic cancellation for near-equal SVs
+    # (Sterbenz's Lemma makes S_j - S_i exact whenever S_i and S_j are within a factor of 2).
+    diff = (S64[None, :] - S64[:, None]) * (S64[None, :] + S64[:, None])  # diff[i, j] = S_j^2 - S_i^2
     if eps > 0.0:
         F_mat = diff / (diff * diff + eps * eps)
     else:
-        F_mat = np.zeros_like(diff)
-        off = ~np.eye(k, dtype=bool)
-        F_mat[off] = 1.0 / diff[off]
+        off = (~np.eye(k, dtype=bool)) & (diff != 0.0)
+        safe_diff = np.where(off, diff, 1.0)
+        F_mat = np.where(off, 1.0 / safe_diff, 0.0)
     np.fill_diagonal(F_mat, 0.0)
 
     Ut_gU = U64.T @ gU
@@ -979,7 +1015,7 @@ def polar_svd_backward(
     if eps > 0.0:
         S_inv = S64 / (S64 * S64 + eps * eps)
     else:
-        S_inv = 1.0 / S64
+        S_inv = np.where(S64 > 0.0, 1.0 / np.where(S64 > 0.0, S64, 1.0), 0.0)
 
     # Orthogonal-complement term for m > k: +(I_m - U U^T) grad_U S^{-1} V^T
     # (Corollary G.2 printed bug used MINUS sign here!)
@@ -1036,13 +1072,13 @@ if torch is not None:  # pragma: no cover - PyTorch autograd wrapper for GPU/CPU
             gS = torch.zeros_like(S64) if grad_S is None else grad_S.to(torch.float64)
             gV = torch.zeros_like(V64) if grad_Vt is None else grad_Vt.to(torch.float64).T
 
-            s2 = S64 * S64
-            diff = s2.unsqueeze(0) - s2.unsqueeze(1)
+            diff = (S64.unsqueeze(0) - S64.unsqueeze(1)) * (S64.unsqueeze(0) + S64.unsqueeze(1))
             eye = torch.eye(k, device=U.device, dtype=torch.bool)
             if eps > 0.0:
                 F_mat = diff / (diff * diff + eps * eps)
             else:
-                F_mat = torch.where(eye, torch.zeros_like(diff), 1.0 / torch.where(eye, torch.ones_like(diff), diff))
+                valid = (~eye) & (diff != 0.0)
+                F_mat = torch.where(valid, 1.0 / torch.where(valid, diff, torch.ones_like(diff)), torch.zeros_like(diff))
             F_mat = F_mat.masked_fill(eye, 0.0)
 
             Ut_gU = U64.T @ gU
@@ -1053,7 +1089,11 @@ if torch is not None:  # pragma: no cover - PyTorch autograd wrapper for GPU/CPU
             core = J_U * S64.unsqueeze(0) + torch.diag(gS) + S64.unsqueeze(1) * J_V
             grad_A = U64 @ core @ Vt64
 
-            S_inv = S64 / (S64 * S64 + eps * eps) if eps > 0.0 else (1.0 / S64)
+            if eps > 0.0:
+                S_inv = S64 / (S64 * S64 + eps * eps)
+            else:
+                pos = S64 > 0.0
+                S_inv = torch.where(pos, 1.0 / torch.where(pos, S64, torch.ones_like(S64)), torch.zeros_like(S64))
             grad_A = grad_A + ((gU - U64 @ Ut_gU) * S_inv.unsqueeze(0)) @ Vt64
             grad_A = grad_A + (U64 * S_inv.unsqueeze(0)) @ (gV - V64 @ Vt_gV).T
             return grad_A.to(U.dtype), None

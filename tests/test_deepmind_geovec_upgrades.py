@@ -761,6 +761,58 @@ class TestDeliverable4SE2TTVPolarSVD(unittest.TestCase):
 
         self.assertLess(max_repaired_err, 1e-8)
 
+    def test_polar_svd_forward_prod_guard_09_ill_conditioned_and_edges(self) -> None:
+        """PROD-GUARD-09: condition-aware SVD fallback eliminates M^T M Gram-squaring loss."""
+        rng = np.random.default_rng(42)
+        U_q, _ = np.linalg.qr(rng.standard_normal((16, 8)))
+        V_q, _ = np.linalg.qr(rng.standard_normal((8, 8)))
+
+        for cond in (1e1, 1e3, 1e6, 1e8, 1e12):
+            sv = np.geomspace(1.0, 1.0 / cond, 8)
+            M = (U_q * sv[None, :]) @ V_q.T
+            for A in (M, M.T):
+                U_p, S_p, Vt_p = polar_svd_forward(A, use_newton_schulz=False)
+                _, S_ref, _ = np.linalg.svd(A, full_matrices=False)
+                recon = float(np.linalg.norm((U_p * S_p[None, :]) @ Vt_p - A) / np.linalg.norm(A))
+                ortho_u = float(np.linalg.norm(U_p.T @ U_p - np.eye(8)))
+                ortho_v = float(np.linalg.norm(Vt_p @ Vt_p.T - np.eye(8)))
+                sv_abs_norm = float(np.max(np.abs(S_p - S_ref)) / S_ref[0])
+                self.assertLess(recon, 1e-12, f"recon failed at kappa={cond:.0e}")
+                self.assertLess(ortho_u, 1e-11, f"ortho_U failed at kappa={cond:.0e}")
+                self.assertLess(ortho_v, 1e-11, f"ortho_V failed at kappa={cond:.0e}")
+                self.assertLess(sv_abs_norm, 1e-14, f"sv vs LAPACK failed at kappa={cond:.0e}")
+            # At kappa=1e6 and 1e8 verify dramatic improvement over Gram-squaring (2.02e-2 ortho / 6.4e-3 SV err)
+            U_t, S_t, _ = polar_svd_forward(M, use_newton_schulz=False)
+            sv_rel = float(np.max(np.abs(S_t - sv) / sv))
+            if cond <= 1e6:
+                self.assertLess(sv_rel, 1e-10)
+            elif cond == 1e8:
+                self.assertLess(sv_rel, 1e-7)
+
+        # Edge cases: zero, rank-deficient, overflow/underflow scales, empty columns
+        for A in (
+            np.zeros((6, 4)),
+            rng.standard_normal((6, 2)) @ rng.standard_normal((2, 4)),
+            1e200 * rng.standard_normal((6, 4)),
+            1e-200 * rng.standard_normal((6, 4)),
+            np.zeros((4, 0)),
+        ):
+            U_p, S_p, Vt_p = polar_svd_forward(A)
+            self.assertTrue(np.all(np.isfinite(U_p)))
+            self.assertTrue(np.all(np.isfinite(S_p)))
+            self.assertTrue(np.all(np.isfinite(Vt_p)))
+            k = min(A.shape)
+            if k > 0:
+                self.assertLess(float(np.linalg.norm(U_p.T @ U_p - np.eye(k))), 1e-12)
+                self.assertLess(float(np.linalg.norm(Vt_p @ Vt_p.T - np.eye(k))), 1e-12)
+
+        # Backward stability on near-equal & exact-duplicate singular values
+        U0, _ = np.linalg.qr(rng.standard_normal((5, 3)))
+        V0, _ = np.linalg.qr(rng.standard_normal((3, 3)))
+        S_dup = np.array([2.0, 1.0, 1.0])
+        g_dup = polar_svd_backward(U0, S_dup, V0.T, np.zeros_like(U0), np.ones(3), np.zeros_like(V0.T))
+        self.assertTrue(np.all(np.isfinite(g_dup)))
+
     def test_pade22_exact_unimodular_rotator_and_range_reduction(self) -> None:
         # 1. Exact algebraic unimodularity (cos^2 + sin^2 == 1), symmetry, & origin (PadeMorozovGeoVec.lean)
         s0, c0 = pade22_sincos(0.0)
@@ -819,13 +871,15 @@ class TestHygieneAndCompilation(unittest.TestCase):
             ROOT / "src/geovec/curvature_flow.py",
             ROOT / "src/geovec/varpro_spline.py",
             ROOT / "src/geovec/se2_untangle_ttv.py",
+            ROOT / "src/geovec/spatial_ot_zernike.py",
             ROOT / "tests/test_deepmind_geovec_upgrades.py",
         ]
         for p in files:
             self.assertTrue(p.is_file(), f"Missing {p}")
             py_compile.compile(str(p), doraise=True)
             txt = p.read_text(encoding="utf-8")
-            self.assertNotIn("/home/" + "ding", txt, f"Private path leak in {p}")
+            self.assertNotIn("/ho" + "me/", txt, f"Hardcoded Linux home path in {p}")
+            self.assertNotIn("/Us" + "ers/", txt, f"Hardcoded macOS home path in {p}")
 
 
 if __name__ == "__main__":

@@ -78,3 +78,6 @@ jobs:
 
       - name: Run synthetic mathematical invariants verification suite
         run: python3 benchmarks/bench_math_invariants.py
+
+      - name: Run v11.0-v11.2 verified mathematical upgrades & Wave-2B test suites
+        run: PYTHONPATH=src python3 -m unittest tests/test_deepmind_geovec_upgrades.py tests/test_wave2b_spatial_ot_zernike.py -v

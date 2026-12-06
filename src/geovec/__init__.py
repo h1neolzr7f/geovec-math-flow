@@ -86,3 +86,31 @@ try:
     )
 except ImportError:
     pass
+
+# v11.2 Verified Pointerless Left-Balanced k-d Tree, O(N) Dual O-BDRS OT, & Edge-Integrated Zernike/QZM
+try:
+    from .spatial_ot_zernike import (
+        DualOBDRSResult,
+        LeftBalancedKDTree,
+        PrimalDualCertificate,
+        barycentric_projection_tiled,
+        build_left_balanced_kdtree,
+        clenshaw_curtis_rule,
+        dual_obdrs_ot,
+        dual_obdrs_ot_matrix,
+        is_valid_left_balanced_kdtree,
+        knn_query_left_balanced,
+        polygon_quaternion_zernike_moments_edge,
+        polygon_zernike_moments_edge,
+        raster_zernike_moments,
+        reconstruct_quaternion_zernike_field,
+        reconstruct_zernike_field,
+        segment_begin_left_balanced,
+        sort_skip_count,
+        subtree_size_left_balanced,
+        zernike_invariant_distance,
+        zernike_radial_poly,
+        zernike_rotation_invariants,
+    )
+except ImportError:
+    pass
