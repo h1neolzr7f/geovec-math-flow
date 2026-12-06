@@ -33,8 +33,43 @@ from pathlib import Path
 
 import numpy as np
 from PIL import Image
-from scipy.ndimage import gaussian_filter
-from skimage.metrics import structural_similarity as skimage_ssim
+from scipy.ndimage import gaussian_filter, uniform_filter
+
+try:
+    from skimage.metrics import structural_similarity as skimage_ssim
+except ImportError:
+
+    def skimage_ssim(
+        im1: np.ndarray,
+        im2: np.ndarray,
+        *,
+        channel_axis: int = -1,
+        data_range: float = 1.0,
+        win_size: int = 7,
+    ) -> float:
+        """Pure-SciPy Wang-Bovik SSIM fallback when scikit-image is not installed."""
+        a = np.asarray(im1, dtype=np.float64)
+        b = np.asarray(im2, dtype=np.float64)
+        c1 = (0.01 * data_range) ** 2
+        c2 = (0.03 * data_range) ** 2
+        n_ch = a.shape[channel_axis]
+        vals = []
+        for ch in range(n_ch):
+            x = np.take(a, ch, axis=channel_axis)
+            y = np.take(b, ch, axis=channel_axis)
+            ux = uniform_filter(x, size=win_size)
+            uy = uniform_filter(y, size=win_size)
+            uxx = uniform_filter(x * x, size=win_size)
+            uyy = uniform_filter(y * y, size=win_size)
+            uxy = uniform_filter(x * y, size=win_size)
+            vx = np.maximum(uxx - ux * ux, 0.0)
+            vy = np.maximum(uyy - uy * uy, 0.0)
+            vxy = uxy - ux * uy
+            num = (2.0 * ux * uy + c1) * (2.0 * vxy + c2)
+            den = (ux * ux + uy * uy + c1) * (vx + vy + c2)
+            pad = win_size // 2
+            vals.append(float(np.mean((num / den)[pad:-pad, pad:-pad])))
+        return float(np.mean(vals))
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "src") not in sys.path:
