@@ -35,27 +35,41 @@ def _is_torch_tensor(x: Any) -> bool:
     return torch is not None and isinstance(x, torch.Tensor)
 
 _KE_SELF_INTERSECT_FN: Optional[Callable] = None
+_KE_LIB_PATH: Optional[str] = None
 _KE_PROBED: bool = False
 
 
-def _get_veric_self_intersections() -> Optional[Callable]:
-    """Lazily load Lean-4-verified `ke_count_self_intersections_f64` from `libveric_src.so` if available.
+def _get_veric_self_intersections(*, force_reprobe: bool = False) -> Optional[Callable]:
+    """Lazily load `ke_count_self_intersections_f64` from `verified-c99-kernels` if available.
 
-    Supports cross-host / Colab portability: if `libveric_src.so` is absent or ABI-incompatible
-    but `veric_src.c` + `veric_emitted.h` are present, compiles a local shared library on the fly.
+    Lookup order:
+      1. Explicit environment override (`VERIC_KERNELS_LIB`, `GEOVEC_NATIVE_LIB`, `KERNEVOLVE_LIB`)
+      2. Sibling repo standard build artifact (`../verified-c99-kernels/build/libveric_kernels.so`)
+      3. Legacy sibling paths (`../verified-c99-kernels/c_src/libveric_src.so`, `../kern-evolve/c_kernels/libkernevolve.so`)
+      4. On-the-fly C99 compile from `c_src/veric_kernels.c` + `c_src/veric_emitted.h` if present.
     """
-    global _KE_SELF_INTERSECT_FN, _KE_PROBED
-    if _KE_PROBED:
+    global _KE_SELF_INTERSECT_FN, _KE_LIB_PATH, _KE_PROBED
+    if _KE_PROBED and not force_reprobe:
         return _KE_SELF_INTERSECT_FN
     _KE_PROBED = True
-    candidates = []
-    env_path = os.environ.get("VERIC_KERNELS_LIB") or os.environ.get("GEOVEC_NATIVE_LIB")
-    if env_path:
-        candidates.append(Path(env_path))
+    _KE_SELF_INTERSECT_FN = None
+    _KE_LIB_PATH = None
+
+    candidates: list[Path] = []
+    for env_key in ("VERIC_KERNELS_LIB", "GEOVEC_NATIVE_LIB", "KERNEVOLVE_LIB"):
+        env_path = os.environ.get(env_key)
+        if env_path:
+            candidates.append(Path(env_path))
+
     here = Path(__file__).resolve()
-    ke_dir = here.parents[3] / "verified-c99-kernels" / "c_src" if len(here.parents) >= 4 else None
-    if ke_dir is not None:
-        candidates.append(ke_dir / "libveric_src.so")
+    parent_root = here.parents[3] if len(here.parents) >= 4 else None
+    veric_root = (parent_root / "verified-c99-kernels") if parent_root is not None else None
+    if veric_root is not None:
+        candidates.append(veric_root / "build" / "libveric_kernels.so")
+        candidates.append(veric_root / "c_src" / "libveric_kernels.so")
+        candidates.append(veric_root / "c_src" / "libveric_src.so")
+    if parent_root is not None:
+        candidates.append(parent_root / "kern-evolve" / "c_kernels" / "libkernevolve.so")
 
     def _try_bind(lib_path: Path) -> Optional[Callable]:
         try:
@@ -64,7 +78,7 @@ def _get_veric_self_intersections() -> Optional[Callable]:
             fn.argtypes = [ctypes.POINTER(ctypes.c_double), ctypes.c_size_t, ctypes.c_int]
             fn.restype = ctypes.c_int64
             return fn
-        except OSError:
+        except (OSError, AttributeError):
             return None
 
     for lib_path in candidates:
@@ -72,22 +86,37 @@ def _get_veric_self_intersections() -> Optional[Callable]:
             fn = _try_bind(lib_path)
             if fn is not None:
                 _KE_SELF_INTERSECT_FN = fn
+                _KE_LIB_PATH = str(lib_path)
                 return fn
 
-    if ke_dir is not None and (ke_dir / "veric_src.c").is_file() and (ke_dir / "veric_emitted.h").is_file():
-        tmp_so = Path(tempfile.gettempdir()) / f"libveric_kernels_{os.getuid()}.so"
-        if not tmp_so.is_file():
-            try:
-                subprocess.run(
-                    ["gcc", "-std=c99", "-O3", "-fPIC", "-shared", str(ke_dir / "veric_src.c"), "-o", str(tmp_so)],
-                    check=True,
-                    capture_output=True,
-                    timeout=30,
-                )
-            except Exception:
-                return None
-        _KE_SELF_INTERSECT_FN = _try_bind(tmp_so)
+    if veric_root is not None:
+        c_dir = veric_root / "c_src"
+        src_c = next((p for p in (c_dir / "veric_kernels.c", c_dir / "veric_src.c") if p.is_file()), None)
+        if src_c is not None and (c_dir / "veric_emitted.h").is_file():
+            tmp_so = Path(tempfile.gettempdir()) / f"libveric_kernels_{os.getuid()}.so"
+            if not tmp_so.is_file():
+                try:
+                    subprocess.run(
+                        ["gcc", "-std=c99", "-O3", "-fPIC", "-shared", str(src_c), "-o", str(tmp_so)],
+                        check=True,
+                        capture_output=True,
+                        timeout=30,
+                    )
+                except Exception:
+                    return None
+            fn = _try_bind(tmp_so)
+            if fn is not None:
+                _KE_SELF_INTERSECT_FN = fn
+                _KE_LIB_PATH = str(tmp_so)
     return _KE_SELF_INTERSECT_FN
+
+
+def get_self_intersection_backend() -> tuple[str, Optional[str]]:
+    """Return ``('c99', lib_path)`` if the native VeriC C99 kernel is bound, else ``('python', None)``."""
+    fn = _get_veric_self_intersections()
+    if fn is not None:
+        return ("c99", _KE_LIB_PATH)
+    return ("python", None)
 
 
 def polyline_arclength(
@@ -389,14 +418,16 @@ def count_self_intersections(
     closed: bool = True,
     *,
     use_native: bool = True,
+    require_native: bool = False,
 ) -> int:
     """
-    Exact count of non-adjacent segment self-intersections for a single 2D polyline (V, 2).
-    Used to verify embeddedness preservation under Curve-Shortening Flow vs Gaussian noise.
+    Count non-adjacent proper segment self-intersections for a single 2D polyline (V, 2).
+    Used to check embeddedness preservation under Curve-Shortening Flow vs Gaussian noise.
 
-    Fast path: automatically dispatches zero-copy to our Lean-4-verified sweep-line C99 kernel
-    (`VeriCKernels.SelfIntersection` in `libveric_src.so`, 270x-3495x faster) when available,
-    falling back transparently to the pure PyTorch / NumPy loop otherwise.
+    Dispatches to `ke_count_self_intersections_f64` from `verified-c99-kernels/build/libveric_kernels.so`
+    when available; pass ``require_native=True`` to raise rather than silently falling back to Python.
+    Both paths compare opposite orientation signs directly (avoiding ``d1 * d2`` product underflow at
+    scales like ``1e-90``), though standard IEEE 754 ``float64`` predicates are not exact for all inputs.
     """
     if _is_torch_tensor(vertices):
         pts = vertices.detach().cpu().numpy()
@@ -411,6 +442,13 @@ def count_self_intersections(
             res = int(fn(ptr, V, 1 if closed else 0))
             if res >= 0:
                 return res
+        elif require_native:
+            raise RuntimeError(
+                "Native VeriC C99 kernel unavailable. Build verified-c99-kernels (`make lib`) "
+                "or set VERIC_KERNELS_LIB=/path/to/libveric_kernels.so."
+            )
+    elif require_native:
+        raise RuntimeError("require_native=True requires use_native=True and a 2D (V, 2) polyline.")
 
     pts64 = np.asarray(pts, dtype=np.float64)
     if closed:
@@ -433,7 +471,9 @@ def count_self_intersections(
             d2 = _ccw(p1, p2, q2)
             d3 = _ccw(q1, q2, p1)
             d4 = _ccw(q1, q2, p2)
-            if (d1 * d2 < 0.0) and (d3 * d4 < 0.0):
+            if ((d1 > 0.0 and d2 < 0.0) or (d1 < 0.0 and d2 > 0.0)) and (
+                (d3 > 0.0 and d4 < 0.0) or (d3 < 0.0 and d4 > 0.0)
+            ):
                 count += 1
     return count
 
